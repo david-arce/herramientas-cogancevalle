@@ -86,7 +86,7 @@ WSGI_APPLICATION = 'herramientas_cg.wsgi.application'
 DATABASES = {
     'default': dj_database_url.config(
         default=os.getenv('DATABASE_URL'),
-        conn_max_age=600,
+        conn_max_age=60,  # 60 s: reutiliza la conexión entre clics sin dejar decenas ociosas en Postgres
         conn_health_checks=True, # Para mantener las conexiones vivas y evitar timeouts en producción
         # ssl_require=True, # Requiere SSL para conexiones a la base de datos en producción
     )
