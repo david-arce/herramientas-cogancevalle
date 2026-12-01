@@ -90,11 +90,11 @@ def demanda(request):
         'id', 'bodega', 'item', 'codigo', 'producto', 'unimed',
         'lotepro', 'proveedor', 'sede', 'cantidad',
         'stock', 'cantidadx3', 'precio', 'fecha', 'detalle', 'categ3_nom',
-        'pronostico_mes', 'inventario', 'metodo_pronostico'
+        'pronostico_mes', 'inventario'
     ))
     for fila in data:
         fila['cantidad_n'] = calcular_cantidad_n(
-            fila['pronostico_mes'], fila.pop('inventario'), meses
+            fila.pop('pronostico_mes'), fila.pop('inventario'), meses
         )
     return JsonResponse({"productos": data, "meses": meses})
 
