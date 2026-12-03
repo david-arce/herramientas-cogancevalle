@@ -67,19 +67,12 @@
     {% if plan %}
     <div class="depurar-plan">
         <h4>Revisión antes de eliminar</h4>
+        <p>El inventario no se modifica.</p>
         <p>Meses seleccionados: <strong>{{ plan.nombres|join:", " }}</strong></p>
         <ul>
             <li>Tareas (conteos) que se eliminarán: <strong>{{ plan.tareas }}</strong></li>
-            <li>Filas de inventario que se eliminarán: <strong>{{ plan.inventario }}</strong>
-                <ul>
-                    <li>Usadas por las tareas de esos meses: {{ plan.inventario_de_tareas }}</li>
-                    <li>De cortes de esos meses que ninguna tarea usa: {{ plan.inventario_sin_tareas }}</li>
-                </ul>
-            </li>
-            <li>Filas de inventario que se conservan porque las usan tareas de otros meses: {{ plan.protegidas_otros_meses }}</li>
-            <li>Filas de inventario que se conservan por ser del corte más reciente de su bodega: {{ plan.protegidas_corte_reciente }}</li>
         </ul>
-        {% if plan.tareas or plan.inventario %}
+        {% if plan.tareas %}
         <form method="post" id="form-eliminar">
             {% csrf_token %}
             {% for clave in plan.claves %}<input type="hidden" name="meses" value="{{ clave }}">{% endfor %}

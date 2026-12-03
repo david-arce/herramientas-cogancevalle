@@ -216,13 +216,13 @@
         <tbody>
             {% for tarea in tareas %}
                 <tr>
-                    <td>{{ tarea.producto.marca_nom }}</td>
-                    <td>{{ tarea.producto.sku }}</td>
-                    <td>{{ tarea.producto.sku_nom }}</td>
-                    <td>{{ tarea.producto.lpt }}</td>
+                    <td>{{ tarea.marca_nom|default_if_none:'' }}</td>
+                    <td>{{ tarea.sku|default_if_none:'' }}</td>
+                    <td>{{ tarea.sku_nom|default_if_none:'' }}</td>
+                    <td>{{ tarea.lpt|default_if_none:'' }}</td>
                     <td>{{ tarea.inventario }}</td>
                     <td>{{ tarea.conteo|default_if_none:'' }}</td>
-                    <td>{{ tarea.producto.vlr_unit }}</td>
+                    <td>{{ tarea.vlr_unit|default_if_none:'' }}</td>
                     <td>{{ tarea.diferencia|default_if_none:'' }}</td>
                     <td>{{ tarea.consolidado }}</td>
                     <td>{{ tarea.observacion }}</td>

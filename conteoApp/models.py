@@ -108,8 +108,24 @@ class Inventario(models.Model):
         return f"{self.sku} - {self.sku_nom}"
 
 class Tarea(models.Model):
+    # Datos del producto que se copian del inventario al asignar la tarea. La tarea
+    # no depende de la fila de inventario, que se puede depurar sin perder histórico.
+    CAMPOS_PRODUCTO = (
+        'cta', 'marca', 'marca_nom', 'sku', 'sku_nom', 'lpt', 'bod', 'bod_nom',
+        'fecha_corte', 'vlr_unit',
+    )
+
     usuario = models.ForeignKey(User, on_delete=models.CASCADE)
-    producto = models.ForeignKey(Inventario, on_delete=models.CASCADE)
+    cta = models.CharField(max_length=255, null=True, blank=True)
+    marca = models.CharField(max_length=255, null=True, blank=True)
+    marca_nom = models.CharField(max_length=255, null=True, blank=True)
+    sku = models.CharField(max_length=255, null=True, blank=True)
+    sku_nom = models.CharField(max_length=255, null=True, blank=True)
+    lpt = models.CharField(max_length=255, null=True, blank=True)
+    bod = models.CharField(max_length=255, null=True, blank=True)
+    bod_nom = models.CharField(max_length=255, null=True, blank=True)
+    fecha_corte = models.DateTimeField(null=True, blank=True)
+    vlr_unit = models.DecimalField(max_digits=20, decimal_places=2, null=True, blank=True)
     conteo = models.IntegerField(null=True, blank=True)
     fecha_asignacion = models.DateField(auto_now_add=True)
     observacion = models.TextField(null=True, blank=True)
@@ -132,9 +148,14 @@ class Tarea(models.Model):
 
     def __str__(self):
         username = self.usuario.username if self.usuario and self.usuario.username else "Unknown User"
-        marnombre = self.producto.marca_nom if self.producto and self.producto.marca_nom else "Unknown Product"
+        marnombre = self.marca_nom or "Unknown Product"
         observacion = self.observacion if self.observacion else "No Observations"
         return f"{username} - {marnombre} - {self.conteo} - {observacion}"
+
+    @classmethod
+    def datos_producto(cls, producto):
+        """Datos de la fila de inventario que se guardan en la tarea."""
+        return {campo: getattr(producto, campo) for campo in cls.CAMPOS_PRODUCTO}
     
 class UserCity(models.Model):
     user = models.OneToOneField(User, on_delete=models.CASCADE)

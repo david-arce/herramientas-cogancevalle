@@ -1,5 +1,6 @@
 import datetime
 import logging
+from collections import Counter
 
 import pandas as pd
 from django.contrib import messages
@@ -33,17 +34,20 @@ BODEGA_ALMACEN_POR_CIUDAD = {
 BODEGA_CONTEO_EXTRA = '0105'
 MARCAS_EXCLUIDAS = ['INSMEVET', 'JL INSTRUMENTAL', 'LHAURA', 'FEDEGAN']
 
+# Identifica un producto del inventario al evitar asignarlo dos veces el mismo día.
+CLAVE_PRODUCTO = ('bod', 'sku', 'lpt', 'cta')
+
 COLUMNAS_EXPORTACION = {
     'usuario__first_name': 'Nombre',
     'usuario__last_name': 'Apellido',
-    'producto__marca_nom': 'Marca',
-    'producto__sku': 'Item',
-    'producto__sku_nom': 'Nombre Producto',
-    'producto__lpt': 'Fecha Vencimiento',
+    'marca_nom': 'Marca',
+    'sku': 'Item',
+    'sku_nom': 'Nombre Producto',
+    'lpt': 'Fecha Vencimiento',
     'inventario': 'Inventario',
     'conteo': 'Conteo',
     'diferencia': 'Diferencia',
-    'producto__vlr_unit': 'Valor Unitario',
+    'vlr_unit': 'Valor Unitario',
     'consolidado': 'Valor total',
     'observacion': 'Observaciones',
     'fecha_asignacion': 'Fecha Asignación',
@@ -125,9 +129,8 @@ def _inventario_disponible(bodega, fechas):
     return base.filter(inv_saldo__gt=0, fecha_corte=fecha_corte_reciente)
 
 
-def _tareas_con_producto(qs):
-    """Evita una consulta por fila al pintar la tabla (N+1)."""
-    return qs.select_related('producto').order_by('id')
+def _tareas_ordenadas(qs):
+    return qs.order_by('id')
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -252,7 +255,7 @@ def _resolver_consulta(request, ciudad):
             tareas = []
         else:
             filtro = dict(usuario__in=selected_user_ids, fecha_asignacion=fecha, tipo_bodega=tipo_bodega)
-            tareas = _tareas_con_producto(Tarea.objects.filter(**filtro))
+            tareas = _tareas_ordenadas(Tarea.objects.filter(**filtro))
             # Antes se filtraba por una variable vacía y el resumen nunca aparecía.
             cant_tareas_por_usuario = (
                 Tarea.objects.filter(**filtro)
@@ -270,7 +273,7 @@ def _resolver_consulta(request, ciudad):
         session['selected_user_ids'] = [str(i) for i in usuarios_sede.values_list('id', flat=True)]
         session['fecha_asignacion'] = fecha.isoformat()
         filtro = dict(usuario__in=usuarios_sede, fecha_asignacion=fecha, tipo_bodega=tipo_bodega)
-        tareas = _tareas_con_producto(Tarea.objects.filter(**filtro))
+        tareas = _tareas_ordenadas(Tarea.objects.filter(**filtro))
         cant_tareas_por_usuario = (
             Tarea.objects.filter(**filtro)
             .values('usuario__username', 'usuario__first_name', 'usuario__last_name')
@@ -280,7 +283,7 @@ def _resolver_consulta(request, ciudad):
 
     elif 'view_user_tasks' in q:
         usuario_ids = _ids_validos(q.get('usuario_id', ''))
-        tareas = _tareas_con_producto(
+        tareas = _tareas_ordenadas(
             Tarea.objects.filter(
                 usuario__id__in=usuario_ids, fecha_asignacion=hoy,
                 usuario__usercity__ciudad=ciudad, tipo_bodega=tipo_bodega,
@@ -294,19 +297,19 @@ def _resolver_consulta(request, ciudad):
         filtro = Tarea.objects.filter(
             fecha_asignacion=hoy, activo=True, usuario__usercity__ciudad=ciudad, tipo_bodega=tipo_bodega,
         ).exclude(diferencia=0)
-        tareas = _tareas_con_producto(filtro)
+        tareas = _tareas_ordenadas(filtro)
         session['selected_user_ids'] = [str(i) for i in filtro.order_by().values_list('usuario__id', flat=True).distinct()]
         session['fecha_asignacion'] = str(hoy)
         mostrar_exportar_todo = False
 
     elif 'view_all_tasks' in q:
         filtro = Tarea.objects.filter(fecha_asignacion=hoy, usuario__usercity__ciudad=ciudad, tipo_bodega=tipo_bodega)
-        tareas = _tareas_con_producto(filtro)
+        tareas = _tareas_ordenadas(filtro)
         session['selected_user_ids'] = [str(i) for i in filtro.order_by().values_list('usuario__id', flat=True).distinct()]
         session['fecha_asignacion'] = str(hoy)
 
     elif 'ver_no_verificados' in q:
-        tareas = _tareas_con_producto(
+        tareas = _tareas_ordenadas(
             Tarea.objects.filter(
                 fecha_asignacion=hoy, usuario__usercity__ciudad=ciudad, verificado=False, tipo_bodega=tipo_bodega,
             )
@@ -358,7 +361,7 @@ def _asignar(request, ciudad):
             productos_disponibles = list(
                 _inventario_disponible(bodega, fechas_asignar)
                 .order_by('marca_nom', 'sku', 'id')
-                .only('id', 'sku', 'inv_saldo')
+                .only('id', 'inv_saldo', *Tarea.CAMPOS_PRODUCTO)
             )
             logger.debug("[%s] Cantidad de productos disponibles: %s", tipo_bodega, len(productos_disponibles))
 
@@ -366,10 +369,11 @@ def _asignar(request, ciudad):
                 messages.error(request, f"No hay productos disponibles para asignar en '{tipo_bodega}'.")
                 continue
 
-            # Productos ya asignados hoy: 1 consulta en vez de una por producto.
-            ya_asignados = set(
+            # Productos ya asignados hoy: 1 consulta en vez de una por producto. Se cuentan
+            # porque un mismo lote puede venir en más de una fila del corte.
+            ya_asignados = Counter(
                 Tarea.objects.filter(fecha_asignacion=hoy, tipo_bodega=tipo_bodega)
-                .values_list('producto_id', flat=True)
+                .order_by().values_list(*CLAVE_PRODUCTO)
             )
 
             total = len(productos_disponibles)
@@ -387,12 +391,13 @@ def _asignar(request, ciudad):
                     fin += 1
 
                 for producto in productos_disponibles[inicio:fin]:
-                    if producto.id in ya_asignados:
+                    clave = tuple(getattr(producto, campo) for campo in CLAVE_PRODUCTO)
+                    if ya_asignados[clave] > 0:
+                        ya_asignados[clave] -= 1
                         continue
-                    ya_asignados.add(producto.id)
                     tareas_a_crear.append(Tarea(
                         usuario=usuario,
-                        producto=producto,
+                        **Tarea.datos_producto(producto),
                         observacion='',
                         inventario=producto.inv_saldo,
                         tipo_bodega=tipo_bodega,
@@ -452,8 +457,7 @@ def lista_tareas(request):
     def tareas_activas():
         return (
             Tarea.objects.filter(usuario=request.user, fecha_asignacion=hoy, activo=True)
-            .select_related('producto')
-            .order_by('tipo_bodega', 'producto__marca_nom', 'producto__sku', 'id')
+            .order_by('tipo_bodega', 'marca_nom', 'sku', 'id')
         )
 
     if request.method == 'POST':
@@ -518,12 +522,11 @@ def _actualizar_conteo(request, tareas, hoy):
             if not tarea_ids:
                 return {'status': 'error', 'msg': 'No se encontraron tareas para actualizar.'}
 
-            # Inventario vigente para los productos (ya vienen cargados con select_related).
+            # Inventario vigente para los productos de las tareas.
             inv06_data = {}
             try:
-                productos = [tareas_dict[tid].producto for tid in tarea_ids]
-                skus = {p.sku for p in productos}
-                bods = {p.bod for p in productos}
+                skus = {tareas_dict[tid].sku for tid in tarea_ids}
+                bods = {tareas_dict[tid].bod for tid in tarea_ids}
                 base = Inventario.objects.filter(sku__in=skus, bod__in=bods)
                 fecha_corte_reciente = base.aggregate(m=Max('fecha_corte'))['m']
                 for record in base.filter(fecha_corte=fecha_corte_reciente).values(
@@ -536,8 +539,7 @@ def _actualizar_conteo(request, tareas, hoy):
             tareas_a_actualizar = []
             for tarea_id in tarea_ids:
                 tarea = tareas_dict[tarea_id]
-                producto = tarea.producto
-                registro = inv06_data.get((producto.sku, producto.bod, producto.lpt), {})
+                registro = inv06_data.get((tarea.sku, tarea.bod, tarea.lpt), {})
                 saldo = registro.get('inv_saldo', 0) or 0
                 vrunit = registro.get('vlr_unit', 0) or 0
                 conteo = tarea.conteo or 0
@@ -574,7 +576,7 @@ def _desactivar_completadas(usuario, hoy):
         # Tareas del usuario hoy, directo desde Tarea
         filas = list(
             Tarea.objects.filter(usuario=usuario, fecha_asignacion=hoy)
-            .values_list('id', 'conteo', 'producto__sku', 'producto__marca_nom', 'producto__sku_nom', 'producto__bod')
+            .values_list('id', 'conteo', 'sku', 'marca_nom', 'sku_nom', 'bod')
         )
         if not filas:
             return
@@ -711,15 +713,15 @@ def depurar_conteos(request):
             resultado = depuracion.ejecutar(meses)
         except Exception as e:
             logger.exception("Error al depurar conteos: %s", e)
-            messages.error(request, "No se pudo eliminar. No se borró nada. Revisa los permisos de la base de datos sobre la tabla inventario.")
+            messages.error(request, "No se pudo eliminar. No se borró nada.")
             return redirect('depurar_conteos')
         nombres = ', '.join(depuracion.nombre_mes(m) for m in meses)
-        logger.warning("Depuración de conteos por %s: meses=%s tareas=%s inventario=%s",
-                       request.user.username, nombres, resultado['tareas'], resultado['inventario'])
+        logger.warning("Depuración de conteos por %s: meses=%s tareas=%s",
+                       request.user.username, nombres, resultado['tareas'])
         miles = lambda n: f"{n:,}".replace(',', '.')
         messages.success(
             request,
-            f"Se eliminaron {miles(resultado['tareas'])} tareas y {miles(resultado['inventario'])} filas de inventario ({nombres}).",
+            f"Se eliminaron {miles(resultado['tareas'])} tareas ({nombres}).",
         )
         return redirect('depurar_conteos')
 
@@ -733,7 +735,6 @@ def depurar_conteos(request):
         plan = depuracion.planificar(seleccion)
         plan['nombres'] = [depuracion.nombre_mes(m) for m in seleccion]
         plan['claves'] = [m.strftime('%Y-%m') for m in seleccion]
-        plan['inventario'] = plan['inventario_de_tareas'] + plan['inventario_sin_tareas']
 
     return render(request, 'conteoApp/depurar_conteos.html', {
         'rango': rango,
@@ -765,7 +766,7 @@ def _url_inventario(bod=None, hasta=None, **extra):
 
 @login_required
 def depurar_inventario(request):
-    """Inventario por corte y bodega; permite borrar filas que no están en la tabla de tareas."""
+    """Inventario por corte y bodega; permite borrar cortes antiguos (las tareas no se tocan)."""
     if not puede_depurar(request.user):
         raise PermissionDenied("No tienes permiso para acceder a esta vista.")
 
@@ -787,7 +788,7 @@ def depurar_inventario(request):
         logger.warning("Depuración de inventario por %s: todos=%s bod=%s hasta=%s cortes=%s filas=%s",
                        request.user.username, sel['todos'], sel['bod'], sel['hasta'],
                        resultado['n_grupos'], resultado['inventario'])
-        messages.success(request, f"Se eliminaron {resultado['inventario']:,} filas de inventario sin tareas.".replace(',', '.'))
+        messages.success(request, f"Se eliminaron {resultado['inventario']:,} filas de inventario.".replace(',', '.'))
         return redirect(volver)
 
     sel = _seleccion_inventario(request.GET)
@@ -817,12 +818,11 @@ def depurar_inventario(request):
     ver = request.GET.get('ver')
     grupo = depuracion.parse_grupo(ver) if ver else None
     if grupo:
-        solo_sin = request.GET.get('solo_sin_tareas') == '1'
-        pagina = Paginator(depuracion.filas_grupo(*grupo, solo_sin_tareas=solo_sin), 100).get_page(request.GET.get('page'))
+        pagina = Paginator(depuracion.filas_grupo(*grupo), 100).get_page(request.GET.get('page'))
         params = request.GET.copy()
         params.pop('page', None)
         contexto.update({
-            'detalle': {'bod': grupo[0], 'corte': grupo[1], 'clave': ver, 'solo_sin_tareas': solo_sin},
+            'detalle': {'bod': grupo[0], 'corte': grupo[1], 'clave': ver},
             'pagina': pagina,
             'params_detalle': params.urlencode(),
             'base_detalle': _url_inventario(sel['bod'], sel['hasta']),

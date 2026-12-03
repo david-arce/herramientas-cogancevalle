@@ -2,16 +2,14 @@
 Depuración de conteos e inventario.
 
 1) Por mes (fecha de asignación de la tarea) — apartado "Depurar conteos":
-   * Se eliminan las tareas de los meses elegidos y las filas de inventario que
-     quedan sin ninguna tarea: las que usaban esas tareas y las de los cortes de
-     inventario de esos meses (por fecha de corte) que ninguna tarea usa.
-   * Se CONSERVAN las filas de inventario que todavía usan tareas de otros meses
-     y las del corte más reciente de cada bodega (es el que se usa para asignar).
+   * Se eliminan las tareas de los meses elegidos. El inventario no se toca.
    * El mes en curso no se puede depurar (tiene el conteo del día).
 
 2) Por corte y bodega — apartado "Depurar inventario":
-   * Se eliminan solo filas de inventario que no aparecen en la tabla de tareas.
-   * El corte más reciente de cada bodega no se puede depurar.
+   * Se eliminan las filas de inventario de los cortes elegidos. Las tareas no se
+     tocan: guardan su propia copia de los datos del producto.
+   * El corte más reciente de cada bodega no se puede depurar (es el que se usa
+     para asignar y para calcular diferencias).
 
 Todo se calcula y borra dentro de la base de datos (subconsultas), sin traer
 las filas a Python, y cada borrado es todo o nada (transacción).
@@ -20,7 +18,7 @@ import datetime
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Count, Exists, Max, Min, OuterRef, Q
+from django.db.models import Count, Max, Min, Q
 from django.db.models.functions import TruncMonth
 from django.utils import timezone
 
@@ -28,7 +26,6 @@ from .models import Inventario, Tarea
 
 MESES_ES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio',
             'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre']
-LOTE = 5000  # tamaño de lote para listas de IDs (límite de parámetros de PostgreSQL)
 SIN_CORTE = 'sin-corte'
 
 
@@ -76,34 +73,6 @@ def _filtro_meses(meses):
     return q
 
 
-def _filtro_cortes_meses(meses):
-    """Filas de inventario cuya fecha de corte cae en alguno de los meses."""
-    q = Q()
-    for d in meses:
-        q |= Q(fecha_corte__gte=_a_datetime(d), fecha_corte__lt=_a_datetime(_siguiente_mes(d)))
-    return q
-
-
-def _lotes(ids):
-    ids = list(ids)
-    for i in range(0, len(ids), LOTE):
-        yield ids[i:i + LOTE]
-
-
-def _con_tareas():
-    """True si alguna tarea apunta a la fila de inventario."""
-    return Exists(Tarea.objects.filter(producto_id=OuterRef('pk')))
-
-
-def _q_en_tareas():
-    """
-    Mismo criterio que _con_tareas(), para contar muchas filas a la vez: PostgreSQL
-    arma una sola vez el conjunto de IDs usados en tareas (hashed subplan) en vez
-    de consultar fila por fila.
-    """
-    return Q(pk__in=Tarea.objects.order_by().values('producto_id'))
-
-
 def ultimos_cortes():
     """{bodega: fecha del corte más reciente}"""
     return {r['bod']: r['m'] for r in Inventario.objects.order_by().values('bod').annotate(m=Max('fecha_corte'))}
@@ -118,14 +87,8 @@ def _filtro_corte_reciente(cortes=None):
     return q
 
 
-def _borrar_sin_tareas(qs):
-    """
-    Borra las filas del queryset que no tienen tareas, en una sola sentencia SQL.
-    Como ninguna tarea apunta a ellas no hay nada que borrar en cascada; si en
-    ese instante otra persona les asigna una tarea, la llave foránea de la BD
-    hace fallar la transacción y no se borra nada.
-    """
-    qs = qs.filter(~_con_tareas())
+def _borrar(qs):
+    """Borra las filas en una sola sentencia SQL: ninguna tabla depende de inventario."""
     return qs._raw_delete(qs.db)
 
 
@@ -157,58 +120,16 @@ def resumen_general(hoy=None):
 
 def planificar(meses):
     """Calcula qué se borraría, sin borrar nada."""
-    plan = {'meses': meses, 'tareas': 0, 'inventario_de_tareas': 0, 'inventario_sin_tareas': 0,
-            'protegidas_otros_meses': 0, 'protegidas_corte_reciente': 0}
-    if not meses:
-        return plan
-
-    filtro = _filtro_meses(meses)
-    plan['tareas'] = Tarea.objects.filter(filtro).count()
-
-    candidatas = Inventario.objects.annotate(
-        en_meses=Exists(Tarea.objects.filter(filtro, producto_id=OuterRef('pk'))),
-        en_otros=Exists(Tarea.objects.filter(producto_id=OuterRef('pk')).exclude(filtro)),
-    ).filter(Q(en_meses=True) | _filtro_cortes_meses(meses))
-
-    reciente = _filtro_corte_reciente()
-    libres = candidatas.filter(en_otros=False)          # quedarían sin ninguna tarea
-    borrar = libres.exclude(reciente)
-
-    conteo = borrar.aggregate(
-        de_tareas=Count('id', filter=Q(en_meses=True)),
-        sin_tareas=Count('id', filter=Q(en_meses=False)),
-    )
-    plan['inventario_de_tareas'] = conteo['de_tareas']
-    plan['inventario_sin_tareas'] = conteo['sin_tareas']
-    plan['protegidas_otros_meses'] = candidatas.filter(en_meses=True, en_otros=True).count()
-    plan['protegidas_corte_reciente'] = libres.filter(reciente).count()
-    return plan
+    return {'meses': meses, 'tareas': Tarea.objects.filter(_filtro_meses(meses)).count() if meses else 0}
 
 
 @transaction.atomic
 def ejecutar(meses):
-    """Borra según planificar(). Todo o nada: si algo falla no se borra nada."""
-    plan = planificar(meses)
-    if not plan['meses']:
-        return {'tareas': 0, 'inventario': 0, 'plan': plan}
-
-    filtro = _filtro_meses(meses)
-    # IDs de inventario que usaban las tareas de esos meses (antes de borrarlas)
-    usadas = list(Tarea.objects.filter(filtro).values_list('producto_id', flat=True).distinct())
-
-    # 1) Tareas de esos meses
-    _, detalle = Tarea.objects.filter(filtro).delete()
-    tareas_borradas = detalle.get(Tarea._meta.label, 0)
-
-    # 2) Inventario que quedó sin tareas: el que usaban esas tareas y el de los
-    #    cortes de esos meses. Nunca el corte más reciente de cada bodega.
-    reciente = _filtro_corte_reciente()
-    inventario_borrado = 0
-    for lote in _lotes(usadas):
-        inventario_borrado += _borrar_sin_tareas(Inventario.objects.filter(id__in=lote).exclude(reciente))
-    inventario_borrado += _borrar_sin_tareas(Inventario.objects.filter(_filtro_cortes_meses(meses)).exclude(reciente))
-
-    return {'tareas': tareas_borradas, 'inventario': inventario_borrado, 'plan': plan}
+    """Borra las tareas de esos meses. Todo o nada: si algo falla no se borra nada."""
+    if not meses:
+        return {'tareas': 0}
+    _, detalle = Tarea.objects.filter(_filtro_meses(meses)).delete()
+    return {'tareas': detalle.get(Tarea._meta.label, 0)}
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -257,30 +178,26 @@ def parse_fecha(valor):
 
 
 def resumen_inventario(bod=None, hasta=None):
-    """Filas por corte y bodega, cuántas tienen tareas y cuántas no."""
+    """Filas por corte y bodega."""
     qs = Inventario.objects.filter(_filtro_tabla(bod, hasta))
 
     cortes = ultimos_cortes()
     grupos = []
     for g in (qs.values('fecha_corte', 'bod')
-              .annotate(filas=Count('id'), con_tareas=Count('id', filter=_q_en_tareas()), bod_nom=Max('bod_nom'))
+              .annotate(filas=Count('id'), bod_nom=Max('bod_nom'))
               .order_by('-fecha_corte', 'bod')):
-        g['sin_tareas'] = g['filas'] - g['con_tareas']
         g['reciente'] = cortes.get(g['bod']) == g['fecha_corte']
         g['clave'] = clave_grupo(g['bod'], g['fecha_corte'])
         grupos.append(g)
-    total = {k: sum(g[k] for g in grupos) for k in ('filas', 'con_tareas', 'sin_tareas')}
-    total['grupos_elegibles'] = sum(1 for g in grupos if not g['reciente'] and g['sin_tareas'])
+    total = {
+        'filas': sum(g['filas'] for g in grupos),
+        'grupos_elegibles': sum(1 for g in grupos if not g['reciente']),
+    }
     return total, grupos
 
 
-def filas_grupo(bod, corte, solo_sin_tareas=False):
-    qs = (Inventario.objects.filter(_filtro_grupo(bod, corte))
-          .annotate(en_tareas=_con_tareas())
-          .order_by('marca_nom', 'sku', 'lpt', 'id'))
-    if solo_sin_tareas:
-        qs = qs.filter(en_tareas=False)
-    return qs
+def filas_grupo(bod, corte):
+    return Inventario.objects.filter(_filtro_grupo(bod, corte)).order_by('marca_nom', 'sku', 'lpt', 'id')
 
 
 def _grupos_validos(claves):
@@ -319,21 +236,16 @@ def _filtro_seleccion(seleccion):
 
 def planificar_inventario(seleccion):
     filtro, n = _filtro_seleccion(seleccion)
-    plan = {'n_grupos': n, 'sin_tareas': 0, 'con_tareas': 0}
     if filtro is None:
-        return plan
-    conteo = Inventario.objects.filter(filtro).exclude(_filtro_corte_reciente()).aggregate(
-        filas=Count('id'), con_tareas=Count('id', filter=_q_en_tareas()))
-    plan['con_tareas'] = conteo['con_tareas']
-    plan['sin_tareas'] = conteo['filas'] - conteo['con_tareas']
-    return plan
+        return {'n_grupos': n, 'filas': 0}
+    return {'n_grupos': n, 'filas': Inventario.objects.filter(filtro).exclude(_filtro_corte_reciente()).count()}
 
 
 @transaction.atomic
 def ejecutar_inventario(seleccion):
-    """Borra las filas sin tareas de la selección (nunca el corte más reciente). Todo o nada."""
+    """Borra las filas de la selección (nunca el corte más reciente). Todo o nada."""
     filtro, n = _filtro_seleccion(seleccion)
     if filtro is None:
         return {'inventario': 0, 'n_grupos': 0}
-    borradas = _borrar_sin_tareas(Inventario.objects.filter(filtro).exclude(_filtro_corte_reciente()))
+    borradas = _borrar(Inventario.objects.filter(filtro).exclude(_filtro_corte_reciente()))
     return {'inventario': borradas, 'n_grupos': n}

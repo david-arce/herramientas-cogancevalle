@@ -1,9 +1,9 @@
 {% for tarea in tareas %}
     <tr>
-        <td>{{ tarea.producto.marca_nom }}</td>
-        <td>{{ tarea.producto.sku}}</td>
-        <td>{{ tarea.producto.sku_nom}}</td>
-        <td>{{ tarea.producto.lpt }}</td>
+        <td>{{ tarea.marca_nom|default_if_none:'' }}</td>
+        <td>{{ tarea.sku|default_if_none:'' }}</td>
+        <td>{{ tarea.sku_nom|default_if_none:'' }}</td>
+        <td>{{ tarea.lpt|default_if_none:'' }}</td>
         <td><input 
             class="input-conteo" 
             type="text" 
