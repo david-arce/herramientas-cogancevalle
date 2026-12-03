@@ -18,8 +18,6 @@ from django.views.decorators.csrf import csrf_exempt
 import json
 import requests
 from django.contrib.auth.decorators import login_required
-from pronosticosWebApp.pronosticos.promedioMovil import PronosticoMovil as pm
-from pronosticosWebApp.pronosticos.pronosticos import Pronosticos
 from django.contrib.auth.decorators import permission_required
 from django.core.exceptions import PermissionDenied
 from pronosticosWebApp.models import PronosticoMoviln3, PronosticoMoviln4, PronosticoMoviln5, PronosticoSes, PronosticoSed, Demanda, PronosticoFinal, TrasladoResumenSede
