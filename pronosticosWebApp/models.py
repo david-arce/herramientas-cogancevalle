@@ -270,6 +270,7 @@ class ConfigProveedorSku(models.Model):
     col_base = models.CharField(max_length=20, choices=COL_BASE_CHOICES, default='stock_seguridad')
     multiplo = models.PositiveIntegerField(null=True, blank=True)
     actualizado_en = models.DateTimeField(auto_now=True)
+    dias_inventario = models.PositiveIntegerField(null=True, blank=True)
 
     class Meta:
         db_table = 'config_proveedor_sku'

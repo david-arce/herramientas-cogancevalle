@@ -1,5 +1,5 @@
 from django.urls import path
-from pronosticosWebApp import views
+from pronosticosWebApp import views, views_proveedores
 from django.contrib.auth import views as auth_views
 
 urlpatterns = [
@@ -14,5 +14,7 @@ urlpatterns = [
     path('clientes-elanco/plantilla/', views.plantilla_clientes_elanco, name='plantilla_clientes_elanco'),
     path('traslados_resumen_json/', views.traslados_resumen_json, name='traslados_resumen_json'),
     path('config_proveedor_sku/', views.config_proveedor_sku_json, name='config_proveedor_sku'),
+    path('config-proveedores/', views_proveedores.config_proveedores, name='config_proveedores'),  # solo admin
+    path('config-proveedores/plantilla/', views_proveedores.plantilla_config_proveedores, name='plantilla_config_proveedores'),
     # path('save_data/', views.guardar_productos, name='save_data'), # Guardar productos
 ]

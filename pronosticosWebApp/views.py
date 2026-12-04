@@ -14,6 +14,7 @@ from django.http.response import JsonResponse
 from django.views.decorators.http import require_GET
 import pandas as pd
 from .models import ClienteElanco, ConfigProveedorSku, Producto
+from .views_proveedores import puede_configurar_proveedores
 from django.views.decorators.csrf import csrf_exempt
 import json
 import requests
@@ -44,6 +45,7 @@ def dashboard(request):
     return render(request, "pronosticosWebApp/pronosticos.html", {
         **ctx,
         'puede_clientes_elanco': puede_cargar_clientes_elanco(request.user),
+        'puede_config_proveedores': puede_configurar_proveedores(request.user),
     })
 
 @csrf_exempt

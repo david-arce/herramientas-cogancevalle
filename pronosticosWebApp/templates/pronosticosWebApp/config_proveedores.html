@@ -1,0 +1,154 @@
+{% extends "base.html" %}
+{% block title %}Configuración de proveedores{% endblock %}
+
+{% block content %}
+<div class="py-4">
+  <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+    <h1 class="h3 mb-0">Configuración de proveedores / SKUs</h1>
+    <a href="{% url 'dashboard' %}" class="btn btn-outline-secondary btn-sm">
+      <i class="bi bi-arrow-left"></i> Volver a pronósticos
+    </a>
+  </div>
+
+  <p class="text-muted">
+    Define, por proveedor y SKU, si se calculan traslados, la columna base, el múltiplo y los días de inventario.
+    Un SKU <code>*</code> aplica a todos los productos del proveedor. Los cambios se usan en la próxima carga diaria.
+  </p>
+
+  {% for message in messages %}
+  <div class="alert {% if message.tags == 'error' %}alert-danger{% else %}alert-{{ message.tags }}{% endif %}" role="alert">
+    {{ message }}
+  </div>
+  {% endfor %}
+
+  <div class="card mb-4">
+    <div class="card-body">
+      <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+        <h2 class="h5 card-title mb-0">Cargar configuración</h2>
+        <a href="{% url 'plantilla_config_proveedores' %}" class="btn btn-outline-primary btn-sm">
+          <i class="bi bi-download"></i> Descargar plantilla
+        </a>
+      </div>
+
+      <form method="post" enctype="multipart/form-data" id="form-carga">
+        {% csrf_token %}
+        <div class="d-flex flex-wrap gap-4 mb-3">
+          <div class="form-check">
+            <input class="form-check-input" type="radio" name="modo" id="modo-pegar" value="pegar" checked>
+            <label class="form-check-label" for="modo-pegar">Pegar datos (copiados de Excel)</label>
+          </div>
+          <div class="form-check">
+            <input class="form-check-input" type="radio" name="modo" id="modo-archivo" value="archivo">
+            <label class="form-check-label" for="modo-archivo">Subir archivo Excel (.xlsx)</label>
+          </div>
+        </div>
+
+        <div id="campo-pegar" class="mb-3">
+          <label class="form-label fw-semibold" for="texto_pegado">Pegar datos</label>
+          <textarea name="texto_pegado" id="texto_pegado" class="form-control font-monospace" rows="9"
+placeholder="proveedor&#9;sku&#9;habilitado&#9;col_base&#9;multiplo&#9;dias_inventario
+ALL VET&#9;11485&#9;TRUE&#9;stock_seguridad&#9;12&#9;56
+FERCON&#9;8855&#9;TRUE&#9;stock_seguridad&#9;6&#9;30"></textarea>
+          <div class="form-text">
+            Columnas: proveedor, sku, habilitado (TRUE/FALSE, 1/0, Sí/No), col_base (stock_seguridad, cantidad o cantidadx3),
+            multiplo y dias_inventario. Si dejas <em>dias_inventario</em> vacío se usan 56 días.
+          </div>
+        </div>
+
+        <div id="campo-archivo" class="mb-3" hidden>
+          <label class="form-label fw-semibold" for="archivo_excel">Archivo Excel</label>
+          <input type="file" name="archivo_excel" id="archivo_excel" accept=".xlsx,.xlsm" class="form-control" style="max-width: 420px;">
+          <div class="form-text">
+            Encabezados en la primera fila: proveedor, sku, habilitado, col_base, multiplo, dias_inventario.
+            <em>multiplo</em> y <em>dias_inventario</em> son opcionales. Máximo 5 MB.
+          </div>
+        </div>
+
+        <div class="form-check mb-3">
+          <input class="form-check-input" type="checkbox" name="reemplazar_todo" id="reemplazar_todo" checked>
+          <label class="form-check-label" for="reemplazar_todo">
+            Reemplazar toda la tabla <span class="text-danger">(borra lo existente antes de cargar)</span>
+          </label>
+        </div>
+
+        <button type="submit" class="btn btn-success" id="btn-enviar">
+          <i class="bi bi-upload"></i> Guardar
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
+    <h2 class="h5 mb-0">Registros actuales: {{ total_actual }}</h2>
+    {% if total_actual > 200 %}<span class="text-muted small">Se muestran los primeros 200</span>{% endif %}
+  </div>
+
+  {% if registros %}
+  <div class="table-responsive" style="max-height: 520px;">
+    <table class="table table-sm table-striped table-hover align-middle">
+      <thead class="table-light" style="position: sticky; top: 0;">
+        <tr>
+          <th>Proveedor</th>
+          <th>SKU</th>
+          <th>Habilitado</th>
+          <th>Col. base</th>
+          <th>Múltiplo</th>
+          <th>Días inventario</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in registros %}
+        <tr>
+          <td>{{ r.proveedor }}</td>
+          <td>{{ r.sku }}</td>
+          <td>{{ r.habilitado_traslado|yesno:"Sí,No" }}</td>
+          <td>{{ r.get_col_base_display }}</td>
+          <td>{{ r.multiplo|default:"-" }}</td>
+          <td>{% if r.dias_inventario %}{{ r.dias_inventario }}{% else %}<span class="text-muted fst-italic">56 (por defecto)</span>{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="alert alert-secondary">No hay registros cargados aún.</div>
+  {% endif %}
+</div>
+{% endblock %}
+
+{% block js %}
+<script>
+  (function () {
+    const pegar = document.getElementById('campo-pegar');
+    const archivo = document.getElementById('campo-archivo');
+    document.querySelectorAll('input[name="modo"]').forEach(radio => {
+      radio.addEventListener('change', () => {
+        pegar.hidden = radio.value !== 'pegar';
+        archivo.hidden = radio.value !== 'archivo';
+      });
+    });
+
+    document.getElementById('form-carga').addEventListener('submit', e => {
+      const modo = document.querySelector('input[name="modo"]:checked').value;
+      if (modo === 'pegar' && !document.getElementById('texto_pegado').value.trim()) {
+        e.preventDefault();
+        alert('Debes pegar los datos antes de guardar.');
+        return;
+      }
+      if (modo === 'archivo' && !document.getElementById('archivo_excel').files.length) {
+        e.preventDefault();
+        alert('Debes seleccionar un archivo Excel antes de guardar.');
+        return;
+      }
+      if (document.getElementById('reemplazar_todo').checked &&
+          !confirm('Se borrará toda la configuración actual y se reemplazará por estos datos. ¿Continuar?')) {
+        e.preventDefault();
+        return;
+      }
+      const boton = document.getElementById('btn-enviar');
+      boton.disabled = true;
+      boton.textContent = 'Guardando...';
+    });
+  })();
+</script>
+{% endblock %}
