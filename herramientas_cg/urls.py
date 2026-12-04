@@ -23,6 +23,7 @@ urlpatterns = [
     path('accounts/', include('django.contrib.auth.urls')),
     path('conteo/', include('conteoApp.urls')),
     path('presupuesto/', include('presupuestoApp.urls')),
+    path('bot_bd/', include('bot_bd.urls')),
 ]
 # Manejar errores 403
 handler403 = 'conteoApp.views.error_permiso'
