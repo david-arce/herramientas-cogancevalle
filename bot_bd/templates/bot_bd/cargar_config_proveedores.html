@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<title>Cargar configuración de proveedores</title>
+<style>
+    :root {
+        --azul-oscuro: #1F4E79;
+        --azul-medio: #2E75B6;
+        --azul-claro: #DEEAF1;
+        --gris-borde: #cfd8dc;
+        --verde: #2e7d32;
+        --amarillo: #b98900;
+        --rojo: #c00000;
+        --fondo: #f4f6f8;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+        margin: 0;
+        font-family: Arial, Helvetica, sans-serif;
+        background: var(--fondo);
+        color: #222;
+    }
+
+    .contenedor {
+        max-width: 980px;
+        margin: 30px auto;
+        padding: 0 16px 60px;
+    }
+
+    h1 {
+        color: var(--azul-oscuro);
+        font-size: 22px;
+        margin-bottom: 4px;
+    }
+
+    .subtitulo {
+        color: #666;
+        font-size: 14px;
+        margin-bottom: 20px;
+    }
+
+    .tarjeta {
+        background: #fff;
+        border: 1px solid var(--gris-borde);
+        border-radius: 8px;
+        padding: 24px;
+        margin-bottom: 24px;
+        box-shadow: 0 1px 3px rgba(0,0,0,0.06);
+    }
+
+    .mensajes { margin-bottom: 16px; }
+
+    .mensaje {
+        padding: 10px 14px;
+        border-radius: 6px;
+        margin-bottom: 8px;
+        font-size: 14px;
+    }
+    .mensaje.success { background: #e6f4ea; color: var(--verde); border: 1px solid #b6dfc0; }
+    .mensaje.error   { background: #fdecea; color: var(--rojo);  border: 1px solid #f3c0c0; }
+    .mensaje.warning { background: #fff8e1; color: var(--amarillo); border: 1px solid #ffe082; }
+
+    .modo-selector {
+        display: flex;
+        gap: 20px;
+        margin-bottom: 18px;
+    }
+    .modo-selector label {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        cursor: pointer;
+        font-size: 14px;
+    }
+
+    .campo { margin-bottom: 18px; display: none; }
+    .campo.activo { display: block; }
+
+    label.titulo-campo {
+        display: block;
+        font-weight: bold;
+        font-size: 14px;
+        margin-bottom: 6px;
+        color: var(--azul-oscuro);
+    }
+
+    textarea {
+        width: 100%;
+        min-height: 220px;
+        font-family: Consolas, monospace;
+        font-size: 13px;
+        padding: 10px;
+        border: 1px solid var(--gris-borde);
+        border-radius: 6px;
+        resize: vertical;
+    }
+
+    .ayuda { font-size: 12px; color: #777; margin-top: 6px; display: block; }
+
+    input[type="file"] {
+        border: 1px dashed var(--gris-borde);
+        border-radius: 6px;
+        padding: 14px;
+        width: 100%;
+        background: #fafafa;
+        font-size: 13px;
+    }
+
+    .checkbox-linea {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 14px;
+        margin-bottom: 18px;
+    }
+
+    button.enviar {
+        background: var(--azul-oscuro);
+        color: #fff;
+        border: none;
+        padding: 10px 24px;
+        border-radius: 6px;
+        font-size: 14px;
+        cursor: pointer;
+        transition: background 0.15s;
+    }
+    button.enviar:hover { background: var(--azul-medio); }
+
+    .resumen {
+        font-size: 14px;
+        color: #444;
+        margin-bottom: 12px;
+    }
+    .resumen strong { color: var(--azul-oscuro); }
+
+    table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 13px;
+    }
+    thead th {
+        background: var(--azul-oscuro);
+        color: #fff;
+        text-align: left;
+        padding: 8px 10px;
+    }
+    tbody td {
+        padding: 7px 10px;
+        border-bottom: 1px solid #eee;
+    }
+    tbody tr:nth-child(even) { background: var(--azul-claro); }
+
+    td.por-defecto { color: #888; font-style: italic; }
+
+    .vacio {
+        text-align: center;
+        color: #999;
+        padding: 20px;
+        font-style: italic;
+    }
+
+    .tabla-scroll {
+        max-height: 420px;
+        overflow-y: auto;
+        border: 1px solid var(--gris-borde);
+        border-radius: 6px;
+    }
+    .descarga-plantilla {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 20px;
+        font-size: 14px;
+        color: #444;
+    }
+
+    .boton-descarga {
+        display: inline-block;
+        background: var(--azul-claro);
+        color: var(--azul-oscuro);
+        text-decoration: none;
+        padding: 8px 16px;
+        border-radius: 6px;
+        border: 1px solid var(--azul-medio);
+        font-size: 13px;
+        font-weight: bold;
+        transition: background 0.15s;
+    }
+    .boton-descarga:hover {
+        background: var(--azul-medio);
+        color: #fff;
+    }
+</style>
+</head>
+<body>
+
+<div class="contenedor">
+    <h1>Cargar configuración de proveedores / SKUs</h1>
+    <p class="subtitulo">
+        Registros actuales en la tabla: <strong>{{ total_actual }}</strong>
+    </p>
+
+    {% if messages %}
+    <div class="mensajes">
+        {% for m in messages %}
+            <div class="mensaje {{ m.tags }}">{{ m }}</div>
+        {% endfor %}
+    </div>
+    {% endif %}
+
+    <div class="tarjeta">
+        <div class="descarga-plantilla">
+            <span>¿No tienes el formato? </span>
+            <a href="{% url 'descargar_plantilla_config_proveedores' %}" class="boton-descarga">
+                ⬇ Descargar plantilla Excel de ejemplo
+            </a>
+        </div>
+        <form method="post" enctype="multipart/form-data" id="form-carga">
+            {% csrf_token %}
+
+            <div class="modo-selector">
+                <label>
+                    <input type="radio" name="modo" value="pegar" checked onclick="cambiarModo('pegar')">
+                    Pegar datos (copiados de Excel)
+                </label>
+                <label>
+                    <input type="radio" name="modo" value="archivo" onclick="cambiarModo('archivo')">
+                    Subir archivo Excel (.xlsx)
+                </label>
+            </div>
+
+            <div class="campo activo" id="campo-pegar">
+                <label class="titulo-campo" for="texto_pegado">Pegar datos</label>
+                <textarea name="texto_pegado" id="texto_pegado"
+placeholder="proveedor&#9;sku&#9;habilitado&#9;col_base&#9;multiplo&#9;dias_inventario
+ALL VET&#9;11485&#9;TRUE&#9;stock_seguridad&#9;12&#9;56
+FERCON&#9;8855&#9;TRUE&#9;stock_seguridad&#9;6&#9;30"></textarea>
+                <span class="ayuda">
+                    Pega directamente celdas copiadas de Excel (separadas por tabulaciones).
+                    Columnas: proveedor, sku, habilitado (TRUE/FALSE, 1/0, Sí/No),
+                    col_base (stock_seguridad o cantidadx3), multiplo, dias_inventario.
+                    Si dejas <em>dias_inventario</em> vacío se usarán 56 días por defecto.
+                </span>
+            </div>
+
+            <div class="campo" id="campo-archivo">
+                <label class="titulo-campo" for="archivo_excel">Archivo Excel</label>
+                <input type="file" name="archivo_excel" id="archivo_excel" accept=".xlsx">
+                <span class="ayuda">
+                    El archivo debe tener encabezados en la primera fila:
+                    proveedor, sku, habilitado, col_base, multiplo, dias_inventario.
+                    Las columnas <em>multiplo</em> y <em>dias_inventario</em> son opcionales;
+                    si falta <em>dias_inventario</em> se aplican 56 días por defecto.
+                </span>
+            </div>
+
+            <div class="checkbox-linea">
+                <input type="checkbox" name="reemplazar_todo" id="reemplazar_todo" checked>
+                <label for="reemplazar_todo">Reemplazar toda la tabla (borra lo existente antes de cargar)</label>
+            </div>
+
+            <button type="submit" class="enviar" id="btn-enviar">Guardar</button>
+        </form>
+    </div>
+
+    <div class="tarjeta">
+        <div class="resumen">Vista previa — <strong>primeros 200 registros</strong></div>
+        <div class="tabla-scroll">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Proveedor</th>
+                        <th>SKU</th>
+                        <th>Habilitado</th>
+                        <th>Col. base</th>
+                        <th>Múltiplo</th>
+                        <th>Días inventario</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for r in registros %}
+                    <tr>
+                        <td>{{ r.proveedor }}</td>
+                        <td>{{ r.sku }}</td>
+                        <td>{{ r.habilitado_traslado|yesno:"Sí,No" }}</td>
+                        <td>{{ r.col_base }}</td>
+                        <td>{{ r.multiplo|default:"-" }}</td>
+                        {% if r.dias_inventario %}
+                        <td>{{ r.dias_inventario }}</td>
+                        {% else %}
+                        <td class="por-defecto">56 (por defecto)</td>
+                        {% endif %}
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="6" class="vacio">No hay registros cargados aún.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
+<script>
+    function cambiarModo(modo) {
+        document.getElementById('campo-pegar').classList.toggle('activo', modo === 'pegar');
+        document.getElementById('campo-archivo').classList.toggle('activo', modo === 'archivo');
+    }
+
+    document.getElementById('form-carga').addEventListener('submit', function (e) {
+        var modo = document.querySelector('input[name="modo"]:checked').value;
+
+        if (modo === 'pegar') {
+            var texto = document.getElementById('texto_pegado').value.trim();
+            if (!texto) {
+                e.preventDefault();
+                alert('Debes pegar los datos antes de guardar.');
+                return;
+            }
+        } else {
+            var archivo = document.getElementById('archivo_excel').files.length;
+            if (!archivo) {
+                e.preventDefault();
+                alert('Debes seleccionar un archivo Excel antes de guardar.');
+                return;
+            }
+        }
+
+        var boton = document.getElementById('btn-enviar');
+        boton.disabled = true;
+        boton.textContent = 'Guardando...';
+    });
+</script>
+
+</body>
+</html>

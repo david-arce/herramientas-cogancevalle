@@ -172,3 +172,17 @@ LOGGING = {
         'django.server': {'handlers': ['console'], 'level': 'INFO'},
     },
 }
+
+# Servicio de carga (bot_bd). La web no define CARGA_BD y no lo carga.
+if os.getenv('CARGA_BD') == '1':
+    INSTALLED_APPS += ['bot_bd']
+    TIME_ZONE = 'UTC'  # igual que en carga_bd: de esto dependen las fechas "de hoy"
+    EMAIL_BACKEND = os.getenv('EMAIL_BACKEND', 'django.core.mail.backends.smtp.EmailBackend')
+    EMAIL_HOST = 'smtp.gmail.com'
+    EMAIL_PORT = 587
+    EMAIL_USE_TLS = True
+    EMAIL_HOST_USER = os.environ['EMAIL_HOST_USER']
+    EMAIL_HOST_PASSWORD = os.environ['EMAIL_HOST_PASSWORD']
+    DEFAULT_FROM_EMAIL = EMAIL_HOST_USER
+    ALERT_EMAILS = [c for c in os.environ['ALERT_EMAILS'].split(',') if c]
+    LOGGING['root'] = {'handlers': ['console'], 'level': 'INFO'}
