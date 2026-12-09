@@ -1,6 +1,7 @@
-/* Estilos de _barra_usuario.html (antes en un <style> dentro de la plantilla).
-   Usado por:
-   - templates/presupuesto_general/_barra_usuario.html
+/* Saludo + "Cerrar sesión" de las pantallas de presupuesto sin dashboard.
+   Usado por (React):
+   - frontend/src/paginas/presupuesto/area/EsqueletoGrilla.jsx (BarraUsuario)
+   - frontend/src/paginas/presupuesto/comercial/LayoutComercial.jsx (React)
 */
 
 .barra-pagina { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }

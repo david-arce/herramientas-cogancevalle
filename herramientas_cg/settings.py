@@ -33,6 +33,8 @@ DEBUG = os.getenv('DEBUG', '0') == '1'
 
 ALLOWED_HOSTS = ['127.0.0.1', 'localhost', 'herramientas-cogancevalle.up.railway.app']
 CSRF_TRUSTED_ORIGINS = ['https://herramientas-cogancevalle.up.railway.app']
+# Token CSRF que falta o venció: JSON (lo muestra la pantalla), no la página HTML de Django
+CSRF_FAILURE_VIEW = 'herramientas_cg.frontend.error_csrf'
 # IN_PRODUCTION = os.getenv('RAILWAY_ENVIRONMENT') is not None  # Railway setea esta variable automáticamente
 # if IN_PRODUCTION:
 #     SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https') # Para que Django detecte que la conexión es segura en producción
@@ -128,6 +130,10 @@ STATIC_URL = '/static/'
 STATICFILES_DIRS = [
     os.path.join(BASE_DIR, 'static'),  # Carpeta global para archivos estáticos
 ]
+# Build del front en React (frontend/, `pnpm build`): se sirve en /static/front/
+FRONT_DIST = os.path.join(BASE_DIR, 'frontend', 'dist')
+if os.path.isdir(FRONT_DIST):
+    STATICFILES_DIRS.append(('front', FRONT_DIST))
 
 # Configura dónde se almacenan los archivos estáticos en producción 
 STATIC_ROOT = os.path.join(BASE_DIR, 'staticfiles')

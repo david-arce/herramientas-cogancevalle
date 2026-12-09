@@ -1,6 +1,6 @@
 /* Estilos de asignaciones.html (antes en un <style> dentro de la plantilla).
    Usado por:
-   - templates/ajustes/asignaciones.html
+   - frontend/src/paginas/presupuesto/Asignaciones.jsx (React)
 */
 
 .as-wrap { padding: 24px; max-width: 1100px; }

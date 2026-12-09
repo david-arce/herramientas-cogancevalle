@@ -1,0 +1,1 @@
+import{t as e}from"./LayoutComercial-DLoWKfrH.js";import{a as t}from"./index-CXY74cH9.js";var n=t();function r(){return(0,n.jsx)(e,{children:(0,n.jsxs)(`div`,{className:`bloque-vista`,children:[(0,n.jsx)(`h2`,{children:`Presupuesto comercial`}),(0,n.jsx)(`p`,{children:`Elige una vista en el menú de la izquierda.`})]})})}export{r as default};

@@ -17,17 +17,24 @@ y son también las que dan permiso de entrar a cada presupuesto.
 import json
 from functools import wraps
 
+from django.core.exceptions import PermissionDenied
 from django.contrib.auth import get_user_model
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.views import redirect_to_login
 from django.db import transaction
-from django.http import HttpResponseForbidden, JsonResponse
-from django.shortcuts import redirect, render
+from django.http import JsonResponse
+from django.shortcuts import redirect
 from django.urls import reverse
 from django.utils import timezone
+from django.views.decorators.http import require_GET
+
+from herramientas_cg.frontend import api_login_required, pantalla_spa
 
 from .models_presupuesto import AsignacionPresupuesto, tiene_asignacion
-from .views_presupuesto_areas import APROBADORES, SEDE_CONFIG, _es_aprobador, fecha_limite_edicion
+from .decoradores import requiere_sesion
+from .views_presupuesto_areas import (
+    APROBADORES, SEDE_CONFIG, _es_aprobador, fecha_limite_edicion, solo_aprobador,
+)
 
 # ---------------------------------------------------------------------------
 # Catálogo de presupuestos que se pueden asignar
@@ -70,6 +77,12 @@ def puede_entrar(usuario, presupuesto):
     ))
 
 
+def solo_presupuesto(request, presupuesto):
+    """Para las páginas de React (con @pantalla_spa): sin permiso → 403 (PermissionDenied)."""
+    if not puede_entrar(request.user, presupuesto):
+        raise PermissionDenied("No tienes permisos para acceder a esta página.")
+
+
 def _espera_json(request):
     """Petición hecha desde la pantalla (fetch / AJAX / envío de datos), no una página."""
     return (request.headers.get("x-requested-with") == "XMLHttpRequest"
@@ -95,7 +108,8 @@ def requiere_presupuesto(presupuesto):
                     return JsonResponse({"success": False, "status": "error",
                                          "msg": "⛔ No tienes permisos para el presupuesto "
                                                 f"{PRESUPUESTOS_ASIGNABLES[presupuesto]['label']}."}, status=403)
-                return HttpResponseForbidden("⛔ No tienes permisos para acceder a esta página.")
+                # Página de error de React (handler403), no un texto suelto
+                raise PermissionDenied("No tienes permisos para acceder a esta página.")
             return vista(request, *args, **kwargs)
         return envuelta
     return decorador
@@ -136,21 +150,41 @@ def _destino(clave, hoy):
 # ---------------------------------------------------------------------------
 # La URL única
 # ---------------------------------------------------------------------------
-@login_required
-def mi_presupuesto(request):
+def _a_donde_va(request):
+    """(url a la que se redirige o None, presupuestos para elegir)."""
     if _es_aprobador(request):
-        return redirect("dashboardPresupuesto")
+        return reverse("dashboardPresupuesto"), []
 
     hoy = timezone.localdate()
     destinos = [_destino(c, hoy) for c in _asignados(request.user)]
 
     # Un solo presupuesto y abierto: directo a la plantilla, sin pantallas intermedias.
     if len(destinos) == 1 and destinos[0]["editable"]:
-        return redirect(destinos[0]["url"])
+        return destinos[0]["url"], destinos
+    return None, destinos
 
-    return render(request, "asignaciones/mi_presupuesto.html", {
+
+@pantalla_spa
+@login_required
+def mi_presupuesto(request):
+    """Redirige si hay un único destino; si no, la pantalla de React para elegir
+    (o el aviso de que no tiene ninguno). Datos: api_mi_presupuesto."""
+    url, _ = _a_donde_va(request)
+    if url:
+        return redirect(url)
+    return None
+
+
+@require_GET
+@api_login_required
+def api_mi_presupuesto(request):
+    url, destinos = _a_donde_va(request)
+    for d in destinos:
+        d["fecha_limite"] = d["fecha_limite"].isoformat() if d["fecha_limite"] else None
+    return JsonResponse({
+        "redirigir": url,
         "destinos": destinos,
-        "hoy": hoy,
+        "nombre": request.user.first_name or request.user.username,
     })
 
 
@@ -190,11 +224,17 @@ def _url_absoluta(request, ruta):
     return url
 
 
+@pantalla_spa
 @login_required
 def ajustes_asignaciones(request):
-    if not _es_aprobador(request):
-        return HttpResponseForbidden("⛔ No tienes permisos para acceder a esta página.")
+    """Pantalla (React). Datos: api_asignaciones; guardar: guardar_asignacion."""
+    solo_aprobador(request)
 
+
+@require_GET
+@api_login_required
+def api_asignaciones(request):
+    solo_aprobador(request)
     usuarios = [
         {
             "id": u.id,
@@ -212,18 +252,15 @@ def ajustes_asignaciones(request):
         {"clave": c, "label": info["label"], "grupo": info["grupo"], "siempre": sorted(info["siempre"])}
         for c, info in PRESUPUESTOS_ASIGNABLES.items()
     ]
-    return render(request, "ajustes/asignaciones.html", {
+    return JsonResponse({
         "url_unica": _url_absoluta(request, reverse("mi_presupuesto")),
-        "datos": {
-            "usuarios": usuarios,
-            "presupuestos": presupuestos,
-            "asignaciones": _lista_asignaciones(),
-            "url_guardar": reverse("guardar_asignacion"),
-        },
+        "usuarios": usuarios,
+        "presupuestos": presupuestos,
+        "asignaciones": _lista_asignaciones(),
     })
 
 
-@login_required
+@requiere_sesion
 def guardar_asignacion(request):
     """POST {usuario, presupuesto, accion: "asignar" | "quitar"} -> todas las asignaciones."""
     if not _es_aprobador(request):

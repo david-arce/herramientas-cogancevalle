@@ -1,6 +1,6 @@
 /* Estilos de plazos_edicion.html (antes en un <style> dentro de la plantilla).
    Usado por:
-   - templates/ajustes/plazos_edicion.html
+   - frontend/src/paginas/presupuesto/PlazosEdicion.jsx y DestinosNomina.jsx (React)
 */
 
 .pl-wrap { padding: 24px; max-width: 980px; }

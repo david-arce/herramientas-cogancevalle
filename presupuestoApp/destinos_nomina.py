@@ -27,8 +27,6 @@ from collections import Counter, defaultdict
 
 from django.db import transaction
 from django.db.models import Max
-from django.http import HttpResponseForbidden
-from django.shortcuts import redirect, render
 
 from .models import AgrupacionCuenta
 from .models_nomina import DestinoNomina, DistribucionNomina, PresupuestoNominaMes
@@ -252,60 +250,56 @@ def _guardar(nuevos, usuario):
 # ---------------------------------------------------------------------------
 # Ajustes → Destinos de nómina (solo el aprobador)
 # ---------------------------------------------------------------------------
-def ajustes_destinos_nomina(request):
-    from .views_presupuesto_areas import _es_aprobador
-    if not _es_aprobador(request):
-        return HttpResponseForbidden("⛔ No tienes permisos para acceder a esta página.")
-
-    opciones = opciones_destino()
-    validos = {c for c, _ in opciones}
-    opciones_com = opciones_destino_comercial()
+def guardar_formulario(datos, usuario, personas=None, comerciales=None):
+    """Guarda los destinos que vienen en `datos` (campos destino::<persona>||<área> y
+    comercial::<persona>). Los campos que no vienen no se tocan. Devuelve la lista de
+    errores; si hay alguno no se guarda nada."""
+    validos = {c for c, _ in opciones_destino()}
     validos_com = set(DESTINOS_COMERCIALES)
+    personas = personas_020301() if personas is None else personas
+    comerciales = personas_comerciales() if comerciales is None else comerciales
     errores = []
+    nuevos = {}
+    for p in comerciales:
+        campo = PREFIJO_COMERCIAL + p["persona"]
+        if campo not in datos:
+            continue                          # no vino en el formulario: no se toca
+        valor = (datos.get(campo) or "").strip().upper()
+        if valor and valor not in validos_com:
+            errores.append(f"{p['nombre'] or p['persona']} ({p['cargo']}): "
+                           f"destino {valor} no está en la lista")
+        nuevos[(p["persona"], AREA_COMERCIAL)] = valor
+    for p in personas:
+        for parte in p["partes"]:
+            campo = f"destino::{p['persona']}{SEPARADOR}{parte['area_clave']}"
+            if campo not in datos:
+                continue                      # no vino en el formulario: no se toca
+            valor = (datos.get(campo) or "").strip().upper()
+            if valor and valor not in validos:
+                errores.append(f"{p['nombre'] or p['persona']} ({parte['area']}): "
+                               f"destino {valor} no está en la lista")
+            nuevos[(p["persona"], parte["area_clave"])] = valor
+    if not errores:
+        _guardar(nuevos, usuario.username)
+    return errores
+
+
+def datos_pantalla():
+    """Lo que muestra Ajustes → Destinos de nómina (para el API de React)."""
     personas = personas_020301()
     comerciales = personas_comerciales()
-    seccion = request.POST.get("seccion") or request.GET.get("seccion") or ""
-
-    if request.method == "POST":
-        nuevos = {}
-        for p in comerciales:
-            campo = PREFIJO_COMERCIAL + p["persona"]
-            if campo not in request.POST:
-                continue                          # no vino en el formulario: no se toca
-            valor = (request.POST.get(campo) or "").strip().upper()
-            if valor and valor not in validos_com:
-                errores.append(f"{p['nombre'] or p['persona']} ({p['cargo']}): "
-                               f"destino {valor} no está en la lista")
-            nuevos[(p["persona"], AREA_COMERCIAL)] = valor
-        for p in personas:
-            for parte in p["partes"]:
-                campo = f"destino::{p['persona']}{SEPARADOR}{parte['area_clave']}"
-                if campo not in request.POST:
-                    continue                      # no vino en el formulario: no se toca
-                valor = (request.POST.get(campo) or "").strip().upper()
-                if valor and valor not in validos:
-                    errores.append(f"{p['nombre'] or p['persona']} ({parte['area']}): "
-                                   f"destino {valor} no está en la lista")
-                nuevos[(p["persona"], parte["area_clave"])] = valor
-        if not errores:
-            _guardar(nuevos, request.user.username)
-            if seccion == "comerciales":
-                return redirect(f"{request.path}?guardado=1&seccion=comerciales#comerciales")
-            return redirect(f"{request.path}?guardado=1")
-
-    return render(request, "ajustes/destinos_nomina.html", {
-        "personas": personas,
-        "opciones": opciones,
-        "nombres_destino": dict(opciones),
-        "sin_destino": sum(1 for p in personas if not p["completo"]),
+    for p in personas:
+        for parte in p["partes"]:
+            if parte["porcentaje"] is not None:
+                parte["porcentaje"] = float(parte["porcentaje"])
+    return {
         "codcosto": CODCOSTO_CON_DESTINO,
         "separador": SEPARADOR,
-        "guardado": request.GET.get("guardado") == "1",
-        "errores": errores,
-        "seccion": seccion,
-        "comerciales": comerciales,
-        "opciones_comercial": opciones_com,
-        "comerciales_sin_destino": sum(1 for p in comerciales if not p["destino"]),
-        "cargos_comerciales": CARGOS_COMERCIALES,
         "prefijo_comercial": PREFIJO_COMERCIAL,
-    })
+        "personas": personas,
+        "opciones": [{"codigo": c, "nombre": n} for c, n in opciones_destino()],
+        "sin_destino": sum(1 for p in personas if not p["completo"]),
+        "comerciales": comerciales,
+        "opciones_comercial": [{"codigo": c, "nombre": n} for c, n in opciones_destino_comercial()],
+        "comerciales_sin_destino": sum(1 for p in comerciales if not p["destino"]),
+    }

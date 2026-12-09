@@ -1,5 +1,6 @@
 /* Estilos de la grilla de presupuesto (compartidos por la vista del área y la
-   vista de revisión del aprobador). */
+   vista de revisión del aprobador). Usado por (React):
+   - frontend/src/paginas/presupuesto/area/AuxiliarSede.jsx, RevisionSede.jsx y SoloLecturaSede.jsx */
 :root {
     --color-primario: #1F3A93;
     --color-borde: #d7d9dc;

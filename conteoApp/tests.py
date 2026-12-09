@@ -59,7 +59,7 @@ class TareaConDatosProductoTests(TestCase):
 
     def asignar(self):
         self.client.force_login(self.admin)
-        return self.client.post(reverse('asignar_tareas'), {'assign_task': '1', 'usuarios': [self.contador.id]})
+        return self.client.post(reverse('api_conteo_asignar_accion'), {'accion': 'asignar', 'usuarios': [self.contador.id]})
 
     def test_asignar_copia_todos_los_datos(self):
         p = producto()
@@ -111,17 +111,18 @@ class TareaConDatosProductoTests(TestCase):
         producto()
         self.asignar()
         Inventario.objects.all().delete()
-        url = reverse('asignar_tareas') + f'?filter_all_users=1&fecha_asignacion={datetime.date.today()}&tipo_bodega=0101'
-        r = self.client.get(url)
-        for texto in ('MARCA UNO', 'PRODUCTO CIEN', '20270101', '1500,50'):
-            self.assertContains(r, texto)
-        r = self.client.post(url, {'export_excel': '1', 'tipo_bodega': '0101'})
+        url = reverse('api_conteo_asignar') + f'?filter_all_users=1&fecha_asignacion={datetime.date.today()}&tipo_bodega=0101'
+        tarea = self.client.get(url).json()['tareas'][0]
+        self.assertEqual((tarea['marca_nom'], tarea['sku_nom'], tarea['lpt'], tarea['vlr_unit']),
+                         ('MARCA UNO', 'PRODUCTO CIEN', '20270101', '1500,50'))
+        r = self.client.post(reverse('api_conteo_exportar'), {'solo_diferencias': '0', 'tipo_bodega': '0101'})
         df = pd.read_excel(io.BytesIO(r.content), dtype={'Item': str})
         self.assertEqual(list(df.columns), list(views.COLUMNAS_EXPORTACION.values()))
         self.assertEqual((df['Item'][0], df['Marca'][0], df['Valor Unitario'][0]), ('100', 'MARCA UNO', 1500.5))
 
         self.client.force_login(self.contador)
-        self.assertContains(self.client.get(reverse('lista_tareas')), 'PRODUCTO CIEN')
+        tareas = self.client.get(reverse('api_conteo_tareas')).json()['tareas']
+        self.assertEqual([t['sku_nom'] for t in tareas], ['PRODUCTO CIEN'])
 
     def test_conteo_calcula_diferencia_y_cierra(self):
         producto()
@@ -129,11 +130,12 @@ class TareaConDatosProductoTests(TestCase):
         self.asignar()
         a, b = Tarea.objects.get(sku='100'), Tarea.objects.get(sku='200')
         self.client.force_login(self.contador)
-        r = self.client.post(reverse('lista_tareas'), {
+        r = self.client.post(reverse('api_conteo_tareas'), {
             'update_tarea': '1', f'conteo_{a.id}': '8', f'conteo_{b.id}': '3',
-        }, headers={'x-requested-with': 'XMLHttpRequest'})
+        })
         self.assertEqual(r.json()['status'], 'ok')
-        self.assertIn('PRODUCTO DOSCIENTOS', r.json()['html'])
+        # Quedan solo las filas con diferencia (la de 100 cuadró)
+        self.assertEqual([t['sku_nom'] for t in r.json()['tareas']], ['PRODUCTO DOSCIENTOS'])
         a.refresh_from_db()
         b.refresh_from_db()
         self.assertEqual((a.diferencia, a.consolidado, a.activo), (0, 0, False))
@@ -147,8 +149,9 @@ class TareaConDatosProductoTests(TestCase):
     def test_tarea_huerfana_se_muestra_vacia(self):
         Tarea.objects.create(usuario=self.contador, observacion='', inventario=1, conteo=1)
         self.client.force_login(self.contador)
-        r = self.client.get(reverse('lista_tareas'))
-        self.assertContains(r, '<td></td>', count=4)
+        tarea = self.client.get(reverse('api_conteo_tareas')).json()['tareas'][0]
+        # Sin datos de producto: la pantalla muestra las 4 celdas vacías
+        self.assertEqual([tarea[c] for c in ('marca_nom', 'sku', 'sku_nom', 'lpt')], [None] * 4)
 
 
 @override_settings(STORAGES=ESTATICOS)
@@ -167,21 +170,21 @@ class DepuracionTests(TestCase):
         self.client.force_login(self.admin)
 
     def test_depurar_inventario_conserva_tareas_y_corte_reciente(self):
-        url = reverse('depurar_inventario')
+        url = reverse('api_conteo_depurar_inventario')
         r = self.client.get(url, {'revisar': '1', 'todos': '1'})
-        self.assertEqual(r.context['plan']['filas'], 1)
+        self.assertEqual(r.json()['plan']['filas'], 1)
         self.client.post(url, {'todos': '1', 'confirmacion': 'ELIMINAR'})
         self.assertEqual(set(Inventario.objects.values_list('id', flat=True)), {self.vigente.id, self.otra_bodega.id})
         self.assertEqual(Tarea.objects.get().sku, '100')
 
     def test_detalle_de_un_corte(self):
-        r = self.client.get(reverse('depurar_inventario'), {'ver': f'0101|{CORTE.isoformat()}'})
-        self.assertContains(r, 'PRODUCTO CIEN')
+        r = self.client.get(reverse('api_conteo_depurar_inventario'), {'ver': f'0101|{CORTE.isoformat()}'})
+        self.assertEqual([f['sku_nom'] for f in r.json()['detalle']['filas']], ['PRODUCTO CIEN'])
 
     def test_depurar_conteos_borra_tareas_y_no_inventario(self):
-        url = reverse('depurar_conteos')
+        url = reverse('api_conteo_depurar_conteos')
         r = self.client.get(url, {'revisar': '1', 'meses': '2025-05'})
-        self.assertEqual(r.context['plan']['tareas'], 1)
+        self.assertEqual(r.json()['plan']['tareas'], 1)
         self.client.post(url, {'meses': '2025-05'})          # sin confirmar no borra
         self.assertEqual(Tarea.objects.count(), 1)
         self.client.post(url, {'meses': '2025-05', 'confirmacion': 'ELIMINAR'})

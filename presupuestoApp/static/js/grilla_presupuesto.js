@@ -1,9 +1,11 @@
 /* =====================================================================
  * Grilla de presupuesto tipo Excel, reutilizable.
  *
- * La usan dos pantallas:
- *   - El área, sobre su presupuesto en edición.
- *   - El aprobador, sobre una versión ya enviada.
+ * La usan dos pantallas (React, frontend/src/paginas/presupuesto/area/):
+ *   - El área, sobre su presupuesto en edición (AuxiliarSede.jsx).
+ *   - El aprobador, sobre una versión ya enviada (RevisionSede.jsx).
+ * EsqueletoGrilla.jsx pinta el HTML con los ids que busca este archivo y
+ * grilla.js lo carga (sigue siendo un script clásico, como envio_seguro.js).
  * Ambas comparten edición, relleno, copiar/pegar, deshacer, IPC, export,
  * plantilla e importación. Lo único que cambia son las URLs de lectura y
  * guardado y los botones propios de cada pantalla.
@@ -95,8 +97,11 @@ const COL_TOTAL = COL_MES_FIN + 1;                      // P: Total
 // Utilidades sin estado
 // ---------------------------------------------------------------------
 function csrfToken() {
+    // Las pantallas de React no traen el <meta>: entonces se usa la cookie csrftoken.
     const meta = document.querySelector('meta[name="csrf-token"]');
-    return meta ? meta.content : "";
+    if (meta && meta.content) return meta.content;
+    const m = document.cookie.match(/(?:^|;\s*)csrftoken=([^;]*)/);
+    return m ? decodeURIComponent(m[1]) : "";
 }
 function fmt(n) {
     if (n === null || n === undefined || n === "" || isNaN(n)) return n ?? "";

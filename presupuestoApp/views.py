@@ -3,9 +3,9 @@ import datetime
 from functools import lru_cache, wraps
 import re
 import unicodedata
-from django.http import HttpResponse, HttpResponseForbidden, JsonResponse
+from django.core.exceptions import PermissionDenied
+from django.http import HttpResponse, JsonResponse
 from django.urls import reverse
-from django.shortcuts import redirect, render
 import pandas as pd
 from .models import (
     BdVentasComercial,
@@ -29,7 +29,6 @@ from .models import (
     AjustePresupuestado,
     EstadoPresupuestoVentas,
 )
-from django.views.decorators.csrf import csrf_protect, csrf_exempt
 from django.db.models.functions import Coalesce, Concat, Trim
 from django.db.models import Sum, Max, Q, Avg, Value
 from django.db import DatabaseError, transaction
@@ -38,8 +37,10 @@ import numpy as np
 import json
 import zlib
 from django.utils import timezone
-from .views_asignaciones import requiere_presupuesto  # permisos del presupuesto comercial
+from .views_asignaciones import requiere_presupuesto, solo_presupuesto  # permisos del presupuesto comercial
 from django.contrib.auth.decorators import login_required
+from .decoradores import requiere_sesion, requiere_sesion_datos  # sin sesión: login o 401
+from herramientas_cg.frontend import api_login_required, pantalla_spa, responder_spa
 
 logger_presupuesto = logging.getLogger('presupuestoApp.cargas')
 from django.db import models
@@ -69,11 +70,23 @@ TARJETAS_DASHBOARD = [
 ]
 
 
+@pantalla_spa
 @login_required
 def dashboard_home(request):
-    USUARIOS_PERMITIDOS= ['admin', 'NICOLAS']
-    if request.user.username not in USUARIOS_PERMITIDOS:
-        return HttpResponseForbidden("⛔ No tienes permisos para acceder a esta página.")
+    """Pantalla (React): tarjetas de cada presupuesto. Datos: api_dashboard_presupuesto.
+    Solo el aprobador (admin y NICOLAS)."""
+    solo_aprobador(request)
+
+
+@require_GET
+@api_login_required
+def api_dashboard_presupuesto(request):
+    solo_aprobador(request)
+    return JsonResponse({"tarjetas": tarjetas_dashboard()})
+
+
+def tarjetas_dashboard():
+    """Una tarjeta por área (TARJETAS_DASHBOARD) + nómina, con su estado en Cuenta 5."""
     tarjetas = [
         {"clave": clave, "titulo": titulo, "color": color, "icono": icono,
          "url_ver": reverse("presupuesto_sede", args=[clave]),
@@ -90,9 +103,7 @@ def dashboard_home(request):
         "url_destinos": reverse("ajustes_destinos_nomina"),
         "cuenta5": estado_cuenta5_nomina(),
     })
-    return render(request, 'presupuesto_consolidado/dashboard_presupuestos.html', {
-        'tarjetas': tarjetas,
-    })
+    return tarjetas
 
 # --------------COMERCIAL------------------------------------
 # Las vistas "por línea" (centro+segmento+línea) y el cálculo de
@@ -560,7 +571,6 @@ def _procesar_importacion(trabajo, ruta_archivo):
 
 
 # importar ventas comercial
-@csrf_exempt
 @requiere_presupuesto("comercial")
 def importar_bd_ventas_comercial(request):
     """
@@ -614,13 +624,11 @@ def estado_importar_bd_ventas_comercial(request, trabajo):
     return JsonResponse(datos, status=200)
 
 
-@requiere_presupuesto("comercial")
+@pantalla_spa
+@login_required
 def vista_importar_bd_ventas_comercial(request):
-    anio = timezone.now().year
-    return render(request, 'presupuesto_comercial/importar_ventas_comercial.html', {
-        'anios_reemplazo': [anio - 1, anio, anio + 1],
-        'anio_actual': anio,
-    })
+    """Pantalla de presupuesto comercial (React, frontend/src/paginas/presupuesto/comercial)."""
+    solo_presupuesto(request, "comercial")
 
 
 # --------------------------------------------------------------------
@@ -880,12 +888,12 @@ def indice_por_clave(queryset_values, campos_clave):
         indice[clave] = item
     return indice
 
-@requiere_presupuesto("comercial")
+@pantalla_spa
+@login_required
 def base_comercial(request):
-    # Quién entra: "admin" + los usuarios con Comercial asignado (Ajustes → Asignación de
-    # presupuestos). Lo verifica @requiere_presupuesto("comercial"), igual que en todas
-    # las páginas y peticiones del presupuesto comercial.
-    return render(request, 'presupuesto_comercial/base_presupuesto_comercial.html')
+    """Pantalla de presupuesto comercial (React, frontend/src/paginas/presupuesto/comercial)."""
+    solo_presupuesto(request, "comercial")
+
 
 # ------------------------------------------PRESUPUESTO GENERAL VENTAS-----------------------------------------------------
 @requiere_presupuesto("comercial")
@@ -960,9 +968,12 @@ from . import calculo
 def obtener_presupuesto_general_ventas(request):
     return JsonResponse(calculo.construir_ventas('general'), safe=False)
 
-@requiere_presupuesto("comercial")
+@pantalla_spa
+@login_required
 def vista_presupuesto_general_ventas(request):
-    return render(request, 'presupuesto_comercial/presupuesto_general_ventas.html')
+    """Pantalla de presupuesto comercial (React, frontend/src/paginas/presupuesto/comercial)."""
+    solo_presupuesto(request, "comercial")
+
 
 # --------------------------PRESUPUESTO POR CENTRO OPERACION VENTAS------------------------
 @requiere_presupuesto("comercial")
@@ -1062,9 +1073,12 @@ def cargar_presupuesto_centro_ventas(request):
 def obtener_presupuesto_centro_ventas(request):
     return JsonResponse(calculo.construir_ventas('centro'), safe=False)
 
-@requiere_presupuesto("comercial")
+@pantalla_spa
+@login_required
 def vista_presupuesto_centro_ventas(request):
-    return render(request, 'presupuesto_comercial/presupuesto_centro_ventas.html') 
+    """Pantalla de presupuesto comercial (React, frontend/src/paginas/presupuesto/comercial)."""
+    solo_presupuesto(request, "comercial")
+
 
 #---------------PRESUPUESTO POR CENTRO OPERACION - SEGMENTO VENTAS--------
 @requiere_presupuesto("comercial")
@@ -1175,9 +1189,12 @@ def cargar_presupuesto_centro_segmento_ventas(request):
 def obtener_presupuesto_centro_segmento_ventas(request):
     return JsonResponse(calculo.construir_ventas('centro_segmento'), safe=False)
 
-@requiere_presupuesto("comercial")
+@pantalla_spa
+@login_required
 def vista_presupuesto_centro_segmento_ventas(request):
-    return render(request, 'presupuesto_comercial/presupuesto_centro_segmento_ventas.html')
+    """Pantalla de presupuesto comercial (React, frontend/src/paginas/presupuesto/comercial)."""
+    solo_presupuesto(request, "comercial")
+
 
 #-----------PRESUPUESTO GENERAL COSTOS
 @requiere_presupuesto("comercial")
@@ -1252,9 +1269,12 @@ def cargar_presupuesto_general_costos(request):
 def obtener_presupuesto_general_costos(request):
     return JsonResponse(calculo.construir_costos('general'), safe=False)
 
-@requiere_presupuesto("comercial")
+@pantalla_spa
+@login_required
 def vista_presupuesto_general_costos(request):
-    return render(request, 'presupuesto_comercial/presupuesto_general_costos.html')
+    """Pantalla de presupuesto comercial (React, frontend/src/paginas/presupuesto/comercial)."""
+    solo_presupuesto(request, "comercial")
+
 
 #-----------PRESUPUESTO POR CENTRO OPERACION - COSTOS
 @requiere_presupuesto("comercial")
@@ -1345,9 +1365,12 @@ def cargar_presupuesto_centro_costos(request):
 def obtener_presupuesto_centro_costos(request):
     return JsonResponse(calculo.construir_costos('centro'), safe=False)
 
-@requiere_presupuesto("comercial")
+@pantalla_spa
+@login_required
 def vista_presupuesto_centro_costos(request):
-    return render(request, 'presupuesto_comercial/presupuesto_centro_costos.html')
+    """Pantalla de presupuesto comercial (React, frontend/src/paginas/presupuesto/comercial)."""
+    solo_presupuesto(request, "comercial")
+
 
 #--------------------------PRESUPUESTO CENTRO OPERACION - SEGMENTO COSTOS---------------
 @requiere_presupuesto("comercial")
@@ -1443,9 +1466,12 @@ def cargar_presupuesto_centro_segmento_costos(request):
 def obtener_presupuesto_centro_segmento_costos(request):
     return JsonResponse(calculo.construir_costos('centro_segmento'), safe=False)
 
-@requiere_presupuesto("comercial")
+@pantalla_spa
+@login_required
 def vista_presupuesto_centro_segmento_costos(request):
-    return render(request, 'presupuesto_comercial/presupuesto_centro_segmento_costos.html')
+    """Pantalla de presupuesto comercial (React, frontend/src/paginas/presupuesto/comercial)."""
+    solo_presupuesto(request, "comercial")
+
 
 # --------------------------PRESUPUESTO CENTRO OPERACION - SEGMENTO - LINEA COSTOS---------------
 @requiere_presupuesto("comercial")
@@ -1500,9 +1526,12 @@ def aux_presupuesto_centro_segmento_linea_costos():
         how='left',
     )
 
-@requiere_presupuesto("comercial")
+@pantalla_spa
+@login_required
 def vista_presupuesto_centro_segmento_linea_costos(request):
-    return render(request, 'presupuesto_comercial/presupuesto_centro_segmento_linea_costos.html')
+    """Pantalla de presupuesto comercial (React, frontend/src/paginas/presupuesto/comercial)."""
+    solo_presupuesto(request, "comercial")
+
 
 # --------------------------PRESUPUESTO CENTRO OPERACION - SEGMENTO - LINEA VENTAS---------------
 @requiere_presupuesto("comercial")
@@ -1590,9 +1619,12 @@ def cargar_presupuesto_centro_segmento_linea_ventas(request):
 def obtener_presupuesto_centro_segmento_linea_ventas(request):
     return JsonResponse(calculo.construir_ventas('centro_segmento_linea'), safe=False)
 
-@requiere_presupuesto("comercial")
+@pantalla_spa
+@login_required
 def vista_presupuesto_centro_segmento_linea_ventas(request):
-    return render(request, 'presupuesto_comercial/presupuesto_centro_segmento_linea_ventas.html')
+    """Pantalla de presupuesto comercial (React, frontend/src/paginas/presupuesto/comercial)."""
+    solo_presupuesto(request, "comercial")
+
 
 #----------------PRESUPUESTO COMERCIAL PRINCIPAL-----------------------
 def _pronostico_por_linea_centro_segmento(campo_valor, anio_inicio=2020):
@@ -1737,7 +1769,6 @@ def _guardar_crecimientos(nuevos, year_actual):
     return cambios
 
 
-@csrf_exempt
 @requiere_presupuesto("comercial")
 def guardar_presupuesto_comercial(request):
     """Guarda el % de crecimiento de ventas de las filas recibidas (solo año actual).
@@ -1837,9 +1868,12 @@ def obtener_comparativo_anual(request):
         'data': df.to_dict(orient='records'),
     })
 
-@requiere_presupuesto("comercial")
+@pantalla_spa
+@login_required
 def vista_comparativo_anual(request):
-    return render(request, 'presupuesto_comercial/presupuesto_comparativo_anual.html')
+    """Pantalla de presupuesto comercial (React, frontend/src/paginas/presupuesto/comercial)."""
+    solo_presupuesto(request, "comercial")
+
 
 # Ajustar para que la suma sea igual a 100
 def ajustar_porcentaje(grupo):
@@ -2249,7 +2283,6 @@ def actualizar_presupuesto_centro_segmento_linea_ventas(request):
         "status": "ok", "mensaje": "Presupuesto por centro, segmento y línea actualizado y distribuido por mes ✅",
     })
    
-@csrf_exempt
 @requiere_presupuesto("comercial")
 def importar_crecimiento_ventas(request):
     if request.method != 'POST':
@@ -2325,7 +2358,8 @@ def exportar_crecimiento_ventas(request):
     year_actual = timezone.now().year
     df = calculo.calcular_comercial()
     if df.empty:
-        return HttpResponse("No hay datos para exportar", status=400)
+        # Se abre como enlace: la página de error de React con el motivo, no un texto suelto
+        return responder_spa(request, status=400, mensaje="No hay datos para exportar.")
 
     df = (df[['linea', 'year', 'nombre_centro_de_operacion', 'nombre_clase_cliente', 'crecimiento_ventas']]
           .sort_values(['linea', 'nombre_centro_de_operacion', 'nombre_clase_cliente'])
@@ -2346,12 +2380,24 @@ def exportar_crecimiento_ventas(request):
 def obtener_presupuesto_comercial(request):
     return JsonResponse(calculo._a_registros(calculo.calcular_comercial()), safe=False)
 
+@require_GET
 @requiere_presupuesto("comercial")
-def vista_presupuesto_comercial(request):
-    return render(request, 'presupuesto_comercial/presupuesto_comercial_final.html', {
+def api_comercial(request):
+    """Datos de las pantallas comerciales que antes ponía la plantilla."""
+    anio = timezone.now().year
+    return JsonResponse({
         # El botón "Recalcular presupuesto de ventas" solo se muestra a quien puede generarlo
         'puede_generar_ventas': request.user.username in USUARIOS_GENERAR_VENTAS,
+        'anio_actual': anio,
+        'anios_reemplazo': [anio - 1, anio, anio + 1],
     })
+
+@pantalla_spa
+@login_required
+def vista_presupuesto_comercial(request):
+    """Pantalla de presupuesto comercial (React, frontend/src/paginas/presupuesto/comercial)."""
+    solo_presupuesto(request, "comercial")
+
 
 #  ---------------------NOMINA-------------------------------------------------------------
 #  La nómina usa ahora una sola tabla (PresupuestoNomina). Las vistas están en
@@ -2360,6 +2406,7 @@ def vista_presupuesto_comercial(request):
 
 # -----------------------------PRESUPUESTO GENERAL----------------------------------------------------------------------
 #SELECCIÓN DE CUENTAS CONTABLES-----------------
+@requiere_sesion_datos
 def seleccion_cuentas_contables(request):
     cuentas = list(CuentasContables.objects.values_list('cuenta', flat=True))
     nom_cuentas = list(CuentasContables.objects.values_list('nom_cuenta', flat=True))
@@ -2380,9 +2427,24 @@ from .views_presupuesto_areas import (  # noqa: F401
     obtener_temp_sede, guardar_temp_sede, cargar_base_sede, subir_presupuesto_sede,
     borrar_presupuesto_sede, presupuesto_consolidado, obtener_presupuesto_consolidado,
     guardar_presupuesto_consolidado, guardar_version_sede, aprobar_version_sede,
-    subir_cuenta5_sede, quitar_cuenta5_sede, estado_cuenta5, ajustes_plazos_edicion,
+    subir_cuenta5_sede, quitar_cuenta5_sede, estado_cuenta5, ajustes_plazos_edicion, solo_aprobador,
     subir_cuenta5_nomina, quitar_cuenta5_nomina, estado_cuenta5_nomina,
 )
+from .views_presupuesto_areas import _es_aprobador  # noqa: E402
+
+
+def requiere_aprobador_datos(vista):
+    """Datos y acciones de las pantallas del aprobador (consolidado, presupuestado y comparativo
+    generales, tabla dinámica y carga de la base consolidada). Antes bastaba con tener sesión.
+    Sin sesión: 401; sin permiso: 403; las dos en JSON."""
+    @wraps(vista)
+    def envuelta(request, *args, **kwargs):
+        if not _es_aprobador(request):
+            mensaje = "No tienes permisos para acceder a estos datos."
+            # "error" es la clave que leen los JS clásicos de estas pantallas
+            return JsonResponse({"success": False, "status": "error", "msg": mensaje, "error": mensaje}, status=403)
+        return vista(request, *args, **kwargs)
+    return requiere_sesion_datos(envuelta)
 
 # ---------------------------------------------------------------------------
 # Subida por lotes de los Excel de Cuenta 4 / Cuenta 5 (base y presupuestado)
@@ -2480,6 +2542,12 @@ def date_to_excel_serial(value):
 USUARIOS_CUENTAS = ('admin', 'NICOLAS')
 
 
+def solo_pagina_cuentas(request):
+    """Las páginas de Cuenta 4 / 5: los mismos usuarios que sus endpoints (403 si no)."""
+    if request.user.username not in USUARIOS_CUENTAS:
+        raise PermissionDenied("No tienes permisos para acceder a esta página.")
+
+
 def solo_usuarios_cuentas(vista):
     """Protege las peticiones (fetch) de Cuenta 4 / 5: sin sesión → 401, otro usuario → 403.
     Responde JSON en vez de redirigir al login, porque las llama el JS de la página."""
@@ -2493,14 +2561,12 @@ def solo_usuarios_cuentas(vista):
     return envoltura
 
 
+@pantalla_spa
 @login_required
 def cuenta5(request):
-    usuarios_permitidos = ['admin', 'NICOLAS']
-    if request.user.username not in usuarios_permitidos:
-        return HttpResponseForbidden("⛔ No tienes permisos para acceder a esta página.")
-    return render(request, "presupuesto_consolidado/cuenta5_base.html")
+    """Pantalla (React, TablaCuenta.jsx). Datos, carga y borrado: endpoints de abajo."""
+    solo_pagina_cuentas(request)
 
-@csrf_exempt
 @solo_usuarios_cuentas
 def obtener_cuenta5_base(request):
     try:
@@ -2533,12 +2599,10 @@ def obtener_cuenta5_base(request):
         print(f"❌ Error en obtener_cuenta5_base: {e}")
         return JsonResponse({'error': str(e)}, status=500) 
     
-@csrf_exempt
 @solo_usuarios_cuentas
 def subir_excel_cuenta5(request):
     return _subir_lote_excel(request, Cuenta5Base, "cuenta5_base")
 
-@csrf_exempt
 @solo_usuarios_cuentas
 def borrar_cuenta5_base(request):
     if request.method == "POST":
@@ -2547,14 +2611,12 @@ def borrar_cuenta5_base(request):
     return JsonResponse({"status": "error", "message": "Método no permitido"}, status=405)
 
 # SUBIR Y BORRAR CUENTA 5 PRESUPUESTADO -------------------------------
+@pantalla_spa
 @login_required
 def cuenta5_presupuestado(request):
-    usuarios_permitidos = ['admin', 'NICOLAS']
-    if request.user.username not in usuarios_permitidos:
-        return HttpResponseForbidden("⛔ No tienes permisos para acceder a esta página.")
-    return render(request, "presupuestado/cuenta5_presupuestado.html")
+    """Pantalla (React, TablaCuenta.jsx). Datos, carga y borrado: endpoints de abajo."""
+    solo_pagina_cuentas(request)
 
-@csrf_exempt
 @solo_usuarios_cuentas
 def obtener_cuenta5_presupuestado(request):
     try:
@@ -2587,12 +2649,10 @@ def obtener_cuenta5_presupuestado(request):
         print(f"❌ Error en obtener_cuenta5_base: {e}")
         return JsonResponse({'error': str(e)}, status=500) 
   
-@csrf_exempt
 @solo_usuarios_cuentas
 def subir_excel_cuenta5_presupuestado(request):
     return _subir_lote_excel(request, Cuenta5Presupuestado, "cuenta5_presupuestado")
 
-@csrf_exempt
 @solo_usuarios_cuentas
 def borrar_cuenta5_presupuestado(request):
     if request.method == "POST":
@@ -2602,14 +2662,12 @@ def borrar_cuenta5_presupuestado(request):
  
  
 # CUENTA 4-----------------------------------
+@pantalla_spa
 @login_required
 def cuenta4(request):
-    usuarios_permitidos = ['admin', 'NICOLAS']
-    if request.user.username not in usuarios_permitidos:
-        return HttpResponseForbidden("⛔ No tienes permisos para acceder a esta página.")
-    return render(request, "presupuesto_consolidado/cuenta4_base.html")
+    """Pantalla (React, TablaCuenta.jsx). Datos, carga y borrado: endpoints de abajo."""
+    solo_pagina_cuentas(request)
 
-@csrf_exempt
 @solo_usuarios_cuentas
 def obtener_cuenta4_base(request):
     try:
@@ -2642,12 +2700,10 @@ def obtener_cuenta4_base(request):
         print(f"❌ Error en obtener_cuenta4_base: {e}")
         return JsonResponse({'error': str(e)}, status=500) 
     
-@csrf_exempt
 @solo_usuarios_cuentas
 def subir_excel_cuenta4(request):
     return _subir_lote_excel(request, Cuenta4Base, "cuenta4_base")
 
-@csrf_exempt
 @solo_usuarios_cuentas
 def borrar_cuenta4_base(request):
     if request.method == "POST":
@@ -2656,14 +2712,12 @@ def borrar_cuenta4_base(request):
     return JsonResponse({"status": "error", "message": "Método no permitido"}, status=405)
 
 # SUBIR Y BORRAR CUENTA 5 PRESUPUESTADO -------------------------------
+@pantalla_spa
 @login_required
 def cuenta4_presupuestado(request):
-    usuarios_permitidos = ['admin', 'NICOLAS']
-    if request.user.username not in usuarios_permitidos:
-        return HttpResponseForbidden("⛔ No tienes permisos para acceder a esta página.")
-    return render(request, "presupuestado/cuenta4_presupuestado.html")
+    """Pantalla (React, TablaCuenta.jsx). Datos, carga y borrado: endpoints de abajo."""
+    solo_pagina_cuentas(request)
 
-@csrf_exempt
 @solo_usuarios_cuentas
 def obtener_cuenta4_presupuestado(request):
     try:
@@ -2696,12 +2750,10 @@ def obtener_cuenta4_presupuestado(request):
         print(f"❌ Error en obtener_cuenta4_base: {e}")
         return JsonResponse({'error': str(e)}, status=500) 
   
-@csrf_exempt
 @solo_usuarios_cuentas
 def subir_excel_cuenta4_presupuestado(request):
     return _subir_lote_excel(request, Cuenta4Presupuestado, "cuenta4_presupuestado")
 
-@csrf_exempt
 @solo_usuarios_cuentas
 def borrar_cuenta4_presupuestado(request):
     if request.method == "POST":
@@ -3191,11 +3243,13 @@ def _responder_movimientos(request, origen):
     return JsonResponse(respuesta)
 
 
+@requiere_aprobador_datos
 def obtener_consolidado(request):
     """?sede=cali|tulua|buga|cartago|total   (default: total)"""
     return _responder_movimientos(request, 'ejecutado')
 
 
+@requiere_aprobador_datos
 def obtener_presupuestado(request):
     """?sede=cali|tulua|buga|cartago|total   (default: total)"""
     return _responder_movimientos(request, 'presupuestado')
@@ -3270,11 +3324,11 @@ def _cuentas_detectadas():
     return detectadas if alguno_ok else None
 
 
+@pantalla_spa
 @login_required
 def ajustes_orden_cuentas(request):
-    if request.user.username not in ['admin', 'NICOLAS']:
-        return HttpResponseForbidden("⛔ No tienes permisos para acceder a esta página.")
-    return render(request, 'ajustes/orden_cuentas.html')
+    """Pantalla (React). Datos: listar/sincronizar/guardar/eliminar_orden_cuenta(s)."""
+    solo_aprobador(request)
 
 
 def nombres_por_defecto(codigos, detectadas=None):
@@ -3310,6 +3364,7 @@ def nombres_por_defecto(codigos, detectadas=None):
 
 
 @require_GET
+@requiere_sesion_datos
 def listar_orden_cuentas(request):
     data = list(
         OrdenCuenta.objects.order_by('orden', 'id')
@@ -3323,7 +3378,7 @@ def listar_orden_cuentas(request):
     return JsonResponse({'success': True, 'data': data, 'total': len(data)})
 
 
-@login_required
+@requiere_sesion
 @require_POST
 def sincronizar_orden_cuentas(request):
     """Crea las cuentas que aún no estén en la tabla (al final de la lista).
@@ -3402,7 +3457,7 @@ def sincronizar_orden_cuentas(request):
         return JsonResponse({'success': False, 'error': str(e)}, status=500)
 
 
-@login_required
+@requiere_sesion
 @require_POST
 def guardar_orden_cuentas(request):
     """Recibe la lista completa en el orden final:
@@ -3439,7 +3494,7 @@ def guardar_orden_cuentas(request):
         return JsonResponse({'success': False, 'error': str(e)}, status=500)
 
 
-@login_required
+@requiere_sesion
 @require_POST
 def eliminar_orden_cuenta(request):
     try:
@@ -3456,27 +3511,82 @@ def eliminar_orden_cuenta(request):
 
 # FIN CALCULAR Y OBTENER PRESUPUESTADO -----------------
 # CONSOLIDADO GENERAL
-@login_required
+#
+# Las cinco pantallas del aprobador (consolidado, presupuestado y comparativo generales, tabla
+# dinámica y carga de la base consolidada) son de React (frontend/src/paginas/presupuesto/
+# consolidado/). Aquí solo se valida el acceso; lo que antes ponía la plantilla lo da
+# api_pantalla_consolidado y la tabla sigue siendo el JS de static/js/<pantalla>.js.
+@pantalla_spa
+@requiere_sesion
 def consolidado_general(request):
-    usuarios_permitidos = ['admin', 'NICOLAS']
-    if request.user.username not in usuarios_permitidos:
-        return HttpResponseForbidden("⛔ No tienes permisos para acceder a esta página.")
-    return render(request, "presupuesto_consolidado/consolidado_general.html",
-                  {'subtotales': configuracion_para_tablas()})
+    """Pantalla (React). Configuración: api_pantalla_consolidado; datos: obtener_consolidado."""
+    solo_aprobador(request)
 
 # PRESUPUESTO GENERAL
-@login_required
+@pantalla_spa
+@requiere_sesion
 def presupuestado_general(request):
-    usuarios_permitidos = ['admin', 'NICOLAS']
-    if request.user.username not in usuarios_permitidos:
-        return HttpResponseForbidden("⛔ No tienes permisos para acceder a esta página.")
-    return render(request, "presupuestado/presupuestado_general.html", {
+    """Pantalla (React). Configuración: api_pantalla_consolidado; datos: obtener_presupuestado."""
+    solo_aprobador(request)
+
+
+def _config_consolidado(request):
+    return {'subtotales': configuracion_para_tablas()}
+
+
+def _config_presupuestado(request):
+    return {
         'subtotales': configuracion_para_tablas(),
         # Botón "Recalcular presupuesto de ventas" (ventas 1, 2, 41750201 y costo de ventas)
         'puede_generar_ventas': request.user.username in USUARIOS_GENERAR_VENTAS,
         # Modo edición: valores manuales por sede, cuenta y mes (guardar_ajuste_presupuestado)
         'puede_editar': request.user.username in USUARIOS_GENERAR_VENTAS,
-    })
+    }
+
+
+def _config_comparativo(request):
+    # Consolidado = año en curso (ejecutado); Presupuestado = año siguiente.
+    # Salen de las mismas funciones que usa el presupuesto por áreas.
+    anio_c, anio_p = anio_elaboracion(), anio_presupuesto()
+    return {
+        'subtotales': configuracion_para_tablas(),
+        'sufijo_consolidado': f"-{anio_c % 100:02d}",
+        'sufijo_presupuestado': f"-{anio_p % 100:02d}",
+    }
+
+
+def _config_carga_base(request):
+    anio_actual = timezone.now().year
+    return {
+        'sedes': SEDES_CARGA,
+        'origenes': ORIGENES_CARGA,
+        'anio_actual': anio_actual,
+        # El presupuesto siempre se arma para el año siguiente
+        'anio_presupuesto': anio_actual + 1,
+        'anio_min': anio_actual - 10,
+        'anio_max': anio_actual + 5,
+    }
+
+
+def _config_pantallas():
+    return {
+        'consolidado-general': _config_consolidado,
+        'presupuestado-general': _config_presupuestado,
+        'comparativo-general': _config_comparativo,
+        'carga-consolidado-base': _config_carga_base,
+        'tabla-dinamica': lambda request: {},
+    }
+
+
+@require_GET
+@api_login_required
+def api_pantalla_consolidado(request, pantalla):
+    """Lo que antes ponía Django en la plantilla de cada pantalla del aprobador."""
+    config = _config_pantallas().get(pantalla)
+    if config is None:
+        return JsonResponse({"success": False, "msg": "Pantalla no encontrada."}, status=404)
+    solo_aprobador(request)
+    return JsonResponse(config(request))
 
 # TABLA DINÁMICA FLEXIBLE
 # Filtros de la tabla dinámica. Se aplican IGUAL en la tabla, en las listas de
@@ -3511,7 +3621,7 @@ def _td_filtrar(qs, fuente, campos=TD_FILTROS, excluir=()):
     return qs
 
 
-@login_required
+@requiere_aprobador_datos
 def obtener_tabla_dinamica_flexible(request):
     """
     ▼ Ahora también filtra por ctanombre si se envía en los parámetros GET.
@@ -3588,6 +3698,7 @@ def obtener_tabla_dinamica_flexible(request):
         print(f"❌ Error en obtener_tabla_dinamica_flexible: {e}")
         return JsonResponse({'error': str(e)}, status=500)
 
+@requiere_aprobador_datos
 def obtener_valores_filtros(request):
     """
     Retorna valores únicos disponibles para cada campo de filtro,
@@ -3616,10 +3727,14 @@ def obtener_valores_filtros(request):
         print(f"❌ Error en obtener_valores_filtros: {e}")
         return JsonResponse({'error': str(e)}, status=500)
  
+@pantalla_spa
+@requiere_sesion
 def tabla_dinamica_view(request):
-    return render(request, 'presupuesto_consolidado/tabla_dinamica.html')
+    """Pantalla (React). Antes la abría cualquier usuario con sesión; ahora solo el aprobador."""
+    solo_aprobador(request)
 
 @require_http_methods(["GET"])
+@requiere_aprobador_datos
 def obtener_registros_detalle(request):
     try:
         ctanombre  = request.GET.get('ctanombre', '')
@@ -3661,8 +3776,10 @@ def obtener_registros_detalle(request):
         print(f"❌ Error en obtener_registros_detalle: {e}")
         return JsonResponse({'error': str(e)}, status=500)
 
-@csrf_exempt
+# Tabla dinámica: editar / eliminar / renombrar / redistribuir / inflación piden el token CSRF
+# (tabla_dinamica.js manda X-CSRFToken con la cookie csrftoken).
 @require_http_methods(["PUT", "PATCH"])
+@requiere_aprobador_datos
 def editar_registro(request, registro_id):
     """
     Edita un registro individual de Cuenta5Base.
@@ -3697,8 +3814,8 @@ def editar_registro(request, registro_id):
         'id': obj.pk,
     })
 
-@csrf_exempt
 @require_http_methods(["DELETE"])
+@requiere_aprobador_datos
 def eliminar_registro(request, registro_id):
     """
     Elimina un registro individual de Cuenta5Base.
@@ -3716,6 +3833,7 @@ def eliminar_registro(request, registro_id):
     })
 
 @require_http_methods(["GET"])
+@requiere_aprobador_datos
 def obtener_registros_nivel(request):
     try:
         nivel     = request.GET.get('nivel', '')
@@ -3758,8 +3876,8 @@ def obtener_registros_nivel(request):
         print(f"❌ Error en obtener_registros_nivel: {e}")
         return JsonResponse({'error': str(e)}, status=500)
 
-@csrf_exempt
 @require_http_methods(["PUT", "PATCH"])
+@requiere_aprobador_datos
 def renombrar_nivel(request):
     """
     Renombra en masa ctanombre o vinnombre en todos los registros que coincidan.
@@ -3815,8 +3933,8 @@ def _mes_de_serial(serial):
     return datetime.datetime.strptime(fecha, '%Y-%m-%d').date().month
 
 
-@csrf_exempt
 @require_POST
+@requiere_aprobador_datos
 def redistribuir_mes(request):
     """
     Redistribuye proporcionalmente un nuevo total mensual sobre los registros
@@ -3895,8 +4013,8 @@ def redistribuir_mes(request):
         'total_anterior': total_actual,
     })
 
-@csrf_exempt
 @require_POST
+@requiere_aprobador_datos
 def aplicar_inflacion(request):
     """
     Aplica un % de inflación al saldo de los registros de VARIOS nodos de la
@@ -3993,8 +4111,8 @@ def aplicar_inflacion(request):
         'total_nuevo': total_nue,
     })
     
-@csrf_exempt
 @require_http_methods(["DELETE"])
+@requiere_aprobador_datos
 def eliminar_nivel(request):
     """
     Elimina en masa todos los registros de un nivel jerárquico.
@@ -4051,17 +4169,12 @@ SEDES_VALIDAS = {s for s, _ in SEDES_CARGA} | {''}
 ORIGENES_VALIDOS = {o for o, _ in ORIGENES_CARGA} | {''}
 
 
+@pantalla_spa
+@requiere_sesion
 def vista_carga_consolidado_base(request):
-    anio_actual = timezone.now().year
-    return render(request, 'presupuesto_consolidado/carga_consolidado_base.html', {
-        'sedes': SEDES_CARGA,
-        'origenes': ORIGENES_CARGA,
-        'anio_actual': anio_actual,
-        # El presupuesto siempre se arma para el año siguiente
-        'anio_presupuesto': anio_actual + 1,
-        'anio_min': anio_actual - 10,
-        'anio_max': anio_actual + 5,
-    })
+    """Pantalla (React). Configuración (sedes, orígenes, años): api_pantalla_consolidado.
+    Antes la abría cualquier usuario con sesión; ahora solo el aprobador."""
+    solo_aprobador(request)
 
 
 # ─────────────────────────────────────────────────────────────
@@ -4069,6 +4182,7 @@ def vista_carga_consolidado_base(request):
 # Recibe lista de registros y hace upsert (insert or update)
 # ─────────────────────────────────────────────────────────────
 @require_POST
+@requiere_aprobador_datos
 def cargar_consolidado_total_base(request):
     try:
         body     = json.loads(request.body)
@@ -4149,6 +4263,7 @@ def cargar_consolidado_total_base(request):
 # Devuelve todos los registros en bruto para el historial
 # ─────────────────────────────────────────────────────────────
 @require_GET
+@requiere_aprobador_datos
 def obtener_consolidado_total_base_raw(request):
     try:
         # Filtros opcionales por sede y/o origen vía query params
@@ -4191,6 +4306,7 @@ def obtener_consolidado_total_base_raw(request):
 # Acepta filtros opcionales sede y/o origen; sin filtros borra todo
 # ─────────────────────────────────────────────────────────────
 @require_POST
+@requiere_aprobador_datos
 def borrar_consolidado_total_base(request):
     try:
         body   = json.loads(request.body) if request.body else {}
@@ -4224,6 +4340,7 @@ def borrar_consolidado_total_base(request):
 # POST /presupuesto/eliminar_fila_consolidado_total_base/
 # ─────────────────────────────────────────────────────────────
 @require_POST
+@requiere_aprobador_datos
 def eliminar_fila_consolidado_total_base(request):
     try:
         body = json.loads(request.body)
@@ -4281,7 +4398,7 @@ def _ctb_filtrar(filtros):
     return qs
 
 
-@login_required
+@requiere_aprobador_datos
 @require_POST
 def eliminar_filtrado_consolidado_total_base(request):
     try:
@@ -4352,26 +4469,19 @@ def _to_bigint(value):
 SEDES_COMPARATIVO = {'tulua', 'buga', 'cartago', 'cali', 'consolidado'}
 
 
-@login_required
+@pantalla_spa
+@requiere_sesion
 def comparativo_general(request):
     """
-    Página única de comparativo: pestañas para las 4 sedes + el total,
+    Página única de comparativo (React): pestañas para las 4 sedes + el total,
     con columna de comentarios editable y guardado automático.
+    Configuración (sufijos de año): api_pantalla_consolidado.
     """
-    usuarios_permitidos = ['admin', 'NICOLAS']
-    if request.user.username not in usuarios_permitidos:
-        return HttpResponseForbidden("⛔ No tienes permisos para acceder a esta página.")
-    # Consolidado = año en curso (ejecutado); Presupuestado = año siguiente.
-    # Salen de las mismas funciones que usa el presupuesto por áreas.
-    anio_c, anio_p = anio_elaboracion(), anio_presupuesto()
-    return render(request, "comparativo/comparativo_general.html", {
-        'subtotales': configuracion_para_tablas(),
-        'sufijo_consolidado': f"-{anio_c % 100:02d}",
-        'sufijo_presupuestado': f"-{anio_p % 100:02d}",
-    })
+    solo_aprobador(request)
 
 
 @require_GET
+@requiere_aprobador_datos
 def obtener_comentarios_comparativo(request, sede):
     """
     Devuelve todos los comentarios guardados para una sede, como un
@@ -4388,7 +4498,7 @@ def obtener_comentarios_comparativo(request, sede):
     return JsonResponse({'data': data})
 
 
-@login_required
+@requiere_aprobador_datos
 @require_POST
 def guardar_comentario_comparativo(request):
     """

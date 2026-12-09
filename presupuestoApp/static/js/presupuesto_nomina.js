@@ -1,8 +1,9 @@
 /* ==========================================================================
  * presupuesto_nomina.js
  * Arma la pantalla de cualquier concepto de nómina a partir de la
- * configuración que envía la vista (views_nomina.nomina_tabla).
- * Reemplaza los 36 templates que antes repetían este mismo código.
+ * configuración del API (views_nomina.api_tabla_nomina), que la pantalla de
+ * React (frontend/src/paginas/presupuesto/nomina/TablaNomina.jsx) deja en
+ * <script type="application/json" id="pt-config"> / "pt-listas" antes de cargar este script.
  * ========================================================================== */
 (function (global) {
   'use strict';
@@ -227,5 +228,7 @@
     global.tablaNomina = tabla;   // lo usa presupuesto_distribucion.js (y sirve para depurar)
   }
 
-  document.addEventListener('DOMContentLoaded', iniciarPaginaNomina);
+  // La pantalla es de React: carga este script cuando el DOM ya está listo
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', iniciarPaginaNomina);
+  else iniciarPaginaNomina();
 })(window);

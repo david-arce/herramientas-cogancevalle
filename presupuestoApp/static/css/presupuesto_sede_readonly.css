@@ -2,7 +2,7 @@
    Reutiliza grilla_presupuesto.css (misma grilla que la revisión) y aquí solo
    van las diferencias.
    Usado por:
-   - templates/presupuesto_general/presupuesto_sede_readonly.html
+   - frontend/src/paginas/presupuesto/area/SoloLecturaSede.jsx (React)
 */
 
 :root { --color-primario: #1F3A93; --color-borde: #d7d9dc; --color-fondo-header: #f8f9fa; }

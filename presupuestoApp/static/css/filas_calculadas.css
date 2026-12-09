@@ -1,6 +1,6 @@
 /* Estilos propios de Filas calculadas (complementa ajustes_editor.css).
    Usado por:
-   - templates/ajustes/filas_calculadas.html
+   - frontend/src/paginas/presupuesto/FilasCalculadas.jsx (React)
 */
 
 .ag-ayuda code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .85em; }

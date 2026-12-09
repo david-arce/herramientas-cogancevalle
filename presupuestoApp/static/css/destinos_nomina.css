@@ -1,4 +1,4 @@
-/* Ajustes → Destinos de nómina (templates/ajustes/destinos_nomina.html).
+/* Ajustes → Destinos de nómina (frontend/src/paginas/presupuesto/DestinosNomina.jsx).
    Usa además las clases pl-* de plazos_edicion.css. */
 .dn-wrap { max-width: 1150px; }
 .dn-resumen { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-radius: 8px;

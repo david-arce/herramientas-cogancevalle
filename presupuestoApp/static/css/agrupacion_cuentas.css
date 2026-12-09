@@ -1,6 +1,6 @@
 /* Estilos propios de Agrupación de cuentas (complementa ajustes_editor.css).
    Usado por:
-   - templates/ajustes/agrupacion_cuentas.html
+   - frontend/src/paginas/presupuesto/AgrupacionCuentas.jsx (React)
 */
 
 .ag-ayuda code, .ag-cod { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .85em; }

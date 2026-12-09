@@ -305,5 +305,7 @@
     actualizarSuma(false);
   }
 
-  document.addEventListener('DOMContentLoaded', iniciar);
+  // La pantalla es de React: carga este script después de presupuesto_nomina.js, con el DOM listo
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', iniciar);
+  else iniciar();
 })();

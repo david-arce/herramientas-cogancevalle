@@ -104,12 +104,19 @@ class PlazoEdicionTests(TestCase):
         self.client.force_login(self.usuario_area)
         r = self.client.get(reverse("tabla_auxiliar_sede", args=[AREA]))
         self.assertEqual(r.status_code, 200)
-        self.assertContains(r, "Puedes editar hasta el")
+        datos = self.client.get(reverse("api_auxiliar_sede", args=[AREA])).json()
+        self.assertEqual(datos["fecha_limite"], timezone.localdate().isoformat())   # "Puedes editar hasta el …"
+        self.assertFalse(datos["sin_limite"])
 
     def test_plazo_vencido_bloquea_al_area_en_todo(self):
         abrir_plazo(dias=-1)
         self.client.force_login(self.usuario_area)
-        self.assertEqual(self.client.get(reverse("tabla_auxiliar_sede", args=[AREA])).status_code, 403)
+        r = self.client.get(reverse("tabla_auxiliar_sede", args=[AREA]))
+        self.assertEqual(r.status_code, 403)
+        self.assertContains(r, "El plazo para editar este presupuesto cerró el", status_code=403)
+        r = self.client.get(reverse("api_auxiliar_sede", args=[AREA]))
+        self.assertEqual(r.status_code, 403)
+        self.assertIn("cerró", r.json()["msg"])
         r = self.post_json("guardar_temp_sede", [fila("A")])
         self.assertEqual(r.status_code, 403)
         self.assertIn("cerró", r.json()["message"])
@@ -125,7 +132,8 @@ class PlazoEdicionTests(TestCase):
         self.client.force_login(self.aprobador)
         r = self.client.get(reverse("tabla_auxiliar_sede", args=[AREA]))
         self.assertEqual(r.status_code, 200)
-        self.assertContains(r, "sin fecha límite")
+        self.assertTrue(self.client.get(reverse("api_auxiliar_sede", args=[AREA])).json()["sin_limite"])
+        self.assertIn("sin fecha límite", pantalla_area("AuxiliarSede.jsx"))
         self.assertEqual(self.post_json("guardar_temp_sede", [fila("A")]).json()["status"], "ok")
         self.assertEqual(self.client.post(reverse("subir_presupuesto_sede", args=[AREA])).status_code, 200)
         r = self.client.post(reverse("aprobar_version_sede", args=[AREA, 1]))
@@ -143,33 +151,40 @@ class PlazoEdicionTests(TestCase):
     def test_ajustes_solo_aprobador(self):
         self.client.force_login(self.usuario_area)
         self.assertEqual(self.client.get(reverse("ajustes_plazos_edicion")).status_code, 403)
-        self.assertEqual(self.client.post(reverse("ajustes_plazos_edicion"), {}).status_code, 403)
+        # La página es de React (solo GET); los datos y el guardado van por el API
+        self.assertEqual(self.client.post(reverse("ajustes_plazos_edicion"), {}).status_code, 405)
+        self.assertEqual(self.client.get(reverse("api_plazos_edicion")).status_code, 403)
+        self.assertEqual(self.client.post(reverse("api_plazos_edicion"), {}).status_code, 403)
+        self.client.logout()
+        self.assertEqual(self.client.get(reverse("api_plazos_edicion")).status_code, 401)
+        self.assertFalse(PlazoEdicionArea.objects.exists())
 
     def test_ajustes_guardar_y_quitar(self):
         self.client.force_login(self.aprobador)
-        r = self.client.get(reverse("ajustes_plazos_edicion"))
+        self.assertEqual(self.client.get(reverse("ajustes_plazos_edicion")).status_code, 200)
+        r = self.client.get(reverse("api_plazos_edicion"))
         self.assertEqual(r.status_code, 200)
-        self.assertEqual(len(r.context["filas"]), 14)
+        self.assertEqual(len(r.json()["filas"]), 14)
 
         fecha = timezone.localdate() + datetime.timedelta(days=10)
         datos = {f"fecha_{a}": "" for a in vpa.SEDE_CONFIG}
         datos[f"fecha_{AREA}"] = fecha.isoformat()
         datos["fecha_gerencia"] = (timezone.localdate() - datetime.timedelta(days=1)).isoformat()
-        r = self.client.post(reverse("ajustes_plazos_edicion"), datos)
-        self.assertRedirects(r, reverse("ajustes_plazos_edicion") + "?guardado=1")
+        r = self.client.post(reverse("api_plazos_edicion"), datos)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["msg"], "Plazos guardados ✅")
         self.assertEqual(PlazoEdicionArea.objects.get(area=AREA).fecha_limite, fecha)
         self.assertEqual(PlazoEdicionArea.objects.get(area=AREA).actualizado_por, "NICOLAS")
 
-        r = self.client.get(reverse("ajustes_plazos_edicion") + "?guardado=1")
-        self.assertContains(r, "Plazos guardados")
-        filas = {f["area"]: f for f in r.context["filas"]}
+        filas = {f["area"]: f for f in r.json()["filas"]}
         self.assertTrue(filas[AREA]["abierto"])
         self.assertEqual(filas[AREA]["dias"], 10)
+        self.assertEqual(filas[AREA]["configurada"], fecha.isoformat())
         self.assertFalse(filas["gerencia"]["abierto"])
         self.assertIsNone(filas["tecnologia"]["configurada"])
 
         datos[f"fecha_{AREA}"] = ""                       # vacío -> vuelve a la automática
-        self.client.post(reverse("ajustes_plazos_edicion"), datos)
+        self.client.post(reverse("api_plazos_edicion"), datos)
         self.assertFalse(PlazoEdicionArea.objects.filter(area=AREA).exists())
         self.assertTrue(PlazoEdicionArea.objects.filter(area="gerencia").exists())
 
@@ -178,9 +193,10 @@ class PlazoEdicionTests(TestCase):
         datos = {f"fecha_{a}": "" for a in vpa.SEDE_CONFIG}
         datos[f"fecha_{AREA}"] = "2026-02-30"
         datos["fecha_gerencia"] = "2026-12-01"
-        r = self.client.post(reverse("ajustes_plazos_edicion"), datos)
-        self.assertEqual(r.status_code, 200)
-        self.assertContains(r, "fecha inválida")
+        r = self.client.post(reverse("api_plazos_edicion"), datos)
+        self.assertEqual(r.status_code, 400)
+        self.assertFalse(r.json()["ok"])
+        self.assertTrue(any("fecha inválida" in e for e in r.json()["errores"]))
         self.assertFalse(PlazoEdicionArea.objects.exists())
 
 
@@ -318,11 +334,10 @@ class FlujoAreaTests(TestCase):
 
         # El resumen de versiones cuenta filas de la grilla, no registros mensuales.
         self.client.force_login(self.aprobador)
-        r = self.client.get(reverse("presupuesto_sede", args=[AREA]))
-        self.assertEqual(r.status_code, 200)
-        self.assertEqual([v["filas"] for v in r.context["versiones"]], [3, 3])
-        self.assertEqual(r.context["versiones"][0]["fecha"], timezone.localdate())
-        self.assertContains(r, "3 filas")
+        self.assertEqual(self.client.get(reverse("presupuesto_sede", args=[AREA])).status_code, 200)
+        versiones = self.client.get(reverse("api_revision_sede", args=[AREA])).json()["versiones"]
+        self.assertEqual([v["filas"] for v in versiones], [3, 3])
+        self.assertEqual(versiones[0]["fecha"], timezone.localdate().isoformat())
 
     def test_subir_sin_datos(self):
         self.client.force_login(self.usuario_area)
@@ -384,6 +399,7 @@ class FlujoAreaTests(TestCase):
             filas_verticales([fila("A", 1), fila("B", 2)], area=AREA, etapa="aprobado", version=1)
             + filas_verticales([fila("T", 3)], area="tecnologia", etapa="aprobado", version=2)
         )
+        self.client.force_login(self.aprobador)  # la descarga pide sesión iniciada
         r = self.client.get(reverse("exportar_excel_presupuestos"))
         self.assertEqual(r.status_code, 200)
         df = pd.read_excel(io.BytesIO(r.content))
@@ -396,6 +412,7 @@ class FlujoAreaTests(TestCase):
         self.assertEqual((primera["mes"], pd.Timestamp(primera["fecha"]).date()), ("enero", datetime.date(ANIO, 1, 1)))
 
     def test_exportar_excel_vacio(self):
+        self.client.force_login(self.aprobador)
         self.assertEqual(self.client.get(reverse("exportar_excel_presupuestos")).status_code, 200)
 
 
@@ -780,17 +797,18 @@ class Cuenta5EnvioTests(TestCase):
 
     def test_dashboard_muestra_estado_y_boton(self):
         self.aprobar([fila("A")], 1)
-        r = self.client.get(reverse("dashboardPresupuesto"))
+        self.assertEqual(self.client.get(reverse("dashboardPresupuesto")).status_code, 200)
+        r = self.client.get(reverse("api_dashboard_presupuesto"))
         self.assertEqual(r.status_code, 200)
-        tarjetas = {t["clave"]: t for t in r.context["tarjetas"]}
+        tarjetas = {t["clave"]: t for t in r.json()["tarjetas"]}
         self.assertEqual(len(tarjetas), 15)                     # 14 áreas + nómina
         self.assertEqual(tarjetas["nomina"]["cuenta5"]["estado"], "sin_datos")
         self.assertEqual(tarjetas[AREA]["cuenta5"]["estado"], "pendiente")
         self.assertEqual(tarjetas["tecnologia"]["cuenta5"]["estado"], "sin_aprobar")
-        self.assertContains(r, reverse("subir_cuenta5_sede", args=[AREA]))
-        self.assertContains(r, "Pendiente de subir")
-        self.assertContains(r, '<span class="c5-texto">Sin versión aprobada</span>', count=13)
-        self.assertContains(r, reverse("subir_cuenta5_nomina"))
+        self.assertEqual(tarjetas[AREA]["url_subir"], reverse("subir_cuenta5_sede", args=[AREA]))
+        self.assertEqual(tarjetas[AREA]["cuenta5"]["texto"], "Pendiente de subir")
+        self.assertEqual(sum(t["cuenta5"]["texto"] == "Sin versión aprobada" for t in tarjetas.values()), 13)
+        self.assertEqual(tarjetas["nomina"]["url_subir"], reverse("subir_cuenta5_nomina"))
 
     def test_pantalla_cuenta5_devuelve_comentario_y_responsable(self):
         self.aprobar([fila("A", comentario="nota")], 1)
@@ -800,23 +818,17 @@ class Cuenta5EnvioTests(TestCase):
         self.assertEqual(datos[0]["responsable"], "PILAR LOZANO")
 
 
-class EstaticosVersionadosTests(TestCase):
-    """{% static_v %} cambia la URL cuando cambia el archivo (evita JS viejo en caché)."""
+class Cuenta5PresupuestadoColumnasTests(TestCase):
+    # (Aquí estaba el test de {% static_v %}: ya no quedan plantillas que lo usen y se quitó.)
 
-    def test_url_lleva_version_y_no_falla_si_no_existe(self):
-        from django.template import Context, Template
-        html = Template("{% load estaticos %}{% static_v 'js/cuenta5_presupuestado.js' %}").render(Context())
-        self.assertRegex(html, r"^/static/js/cuenta5_presupuestado\.js\?v=\d+$")
-        html = Template("{% load estaticos %}{% static_v 'js/no_existe.js' %}").render(Context())
-        self.assertEqual(html, "/static/js/no_existe.js")
-
-    def test_pantalla_cuenta5_carga_js_versionado(self):
+    def test_pantalla_cuenta5_presupuestado_muestra_comentario_y_responsable(self):
+        # La pantalla es de React: sus columnas están en la configuración de TablaCuenta.jsx
         self.client.force_login(User.objects.create_user("NICOLAS"))
-        r = self.client.get(reverse("cuenta5_presupuestado"))
-        self.assertEqual(r.status_code, 200)
-        self.assertRegex(r.content.decode(), r"js/cuenta5_presupuestado\.js\?v=\d+")
-        self.assertContains(r, "COMENTARIO")
-        self.assertContains(r, "RESPONSABLE")
+        self.assertEqual(self.client.get(reverse("cuenta5_presupuestado")).status_code, 200)
+        config = (Path(__file__).resolve().parent.parent / "frontend" / "src" / "paginas" / "presupuesto"
+                  / "cuentas" / "configuracion.js").read_text(encoding="utf-8")
+        self.assertIn("label: 'COMENTARIO'", config)
+        self.assertIn("label: 'RESPONSABLE'", config)
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -1025,11 +1037,10 @@ class Cuenta5NominaTests(TestCase):
 
     def test_tarjeta_de_nomina_tiene_boton_eliminar(self):
         self.client.force_login(User.objects.create_user("admin"))
-        r = self.client.get(reverse("dashboardPresupuesto"))
-        self.assertContains(r, "Eliminar de presupuesto")
-        # Solo la tarjeta de nómina lo tiene.
-        self.assertContains(r, f'data-url="{reverse("quitar_cuenta5_nomina")}"', count=1)
-        self.assertContains(r, 'class="c5-btn c5-btn--peligro"', count=1)
+        tarjetas = self.client.get(reverse("api_dashboard_presupuesto")).json()["tarjetas"]
+        # Solo la tarjeta de nómina tiene el botón "Eliminar de presupuesto" (url_quitar).
+        self.assertEqual([(t["clave"], t["url_quitar"]) for t in tarjetas if t.get("url_quitar")],
+                         [("nomina", reverse("quitar_cuenta5_nomina"))])
 
 
 class DestinosNominaTests(TestCase):
@@ -1072,7 +1083,7 @@ class DestinosNominaTests(TestCase):
     def asignar(self, *asignaciones):
         """asignaciones: (persona, área, destino)."""
         datos = {f"destino::{p}||{a}": d for p, a, d in asignaciones}
-        return self.client.post(reverse("ajustes_destinos_nomina"), datos)
+        return self.client.post(reverse("api_destinos_nomina"), datos, content_type="application/json")
 
     def asignar_todo(self):
         return self.asignar(("2002", self.PROPIA, "AT-00001"), ("3003", self.PROPIA, "AT-00002"),
@@ -1099,7 +1110,7 @@ class DestinosNominaTests(TestCase):
         self.assertEqual(self.subir().status_code, 400)
 
     def test_cada_area_sube_con_su_destino(self):
-        self.assertEqual(self.asignar_todo().status_code, 302)
+        self.assertEqual(self.asignar_todo().status_code, 200)
         self.assertEqual(sorted(self.DN.objects.values_list("persona", "area", "destino")), [
             ("2002", self.PROPIA, "AT-00001"), ("3003", self.CONVENIO, "AT-00003"), ("3003", self.PROPIA, "AT-00002")])
         self.assertEqual(vpa.estado_cuenta5_nomina()["estado"], "pendiente")
@@ -1126,29 +1137,36 @@ class DestinosNominaTests(TestCase):
         self.assertAlmostEqual(sum(datos["7"]["meses"].values()), total * .05, delta=12)
 
     def test_pantalla_de_ajustes(self):
-        r = self.client.get(reverse("ajustes_destinos_nomina"))
+        self.assertEqual(self.client.get(reverse("ajustes_destinos_nomina")).status_code, 200)
+        r = self.client.get(reverse("api_destinos_nomina"))
         self.assertEqual(r.status_code, 200)
-        self.assertContains(r, "LUIS TECNICO")
-        self.assertContains(r, "ARCE FRANCO")
-        self.assertNotContains(r, "ANA PEREZ")                                # no es 020301
-        self.assertContains(r, "2 de 2 personas con áreas sin destino")
-        self.assertContains(r, f'name="destino::3003||{self.CONVENIO}"')
-        self.assertContains(r, 'value="AT-00001"')
+        d = r.json()
+        personas = {p["persona"]: p for p in d["personas"]}
+        self.assertEqual({p["nombre"] for p in d["personas"]}, {"LUIS TECNICO", "ARCE FRANCO"})  # ANA PEREZ no es 020301
+        self.assertEqual((d["sin_destino"], len(d["personas"])), (2, 2))
+        self.assertEqual(d["separador"], "||")
+        self.assertIn(self.CONVENIO, [x["area_clave"] for x in personas["3003"]["partes"]])
+        self.assertIn("AT-00001", [o["codigo"] for o in d["opciones"]])
         # Destino que no está en la lista: no se guarda nada
         r = self.asignar(("2002", self.PROPIA, "XX-1"), ("3003", self.PROPIA, "AT-00003"))
-        self.assertEqual(r.status_code, 200)
-        self.assertContains(r, "no está en la lista")
+        self.assertEqual(r.status_code, 400)
+        self.assertTrue(any("no está en la lista" in e for e in r.json()["errores"]))
         self.assertFalse(self.DN.objects.exists())
         # Solo el aprobador
         self.client.force_login(User.objects.create_user("OTRO"))
         self.assertEqual(self.client.get(reverse("ajustes_destinos_nomina")).status_code, 403)
+        self.assertEqual(self.client.get(reverse("api_destinos_nomina")).status_code, 403)
+        self.assertEqual(self.asignar(("2002", self.PROPIA, "AT-00001")).status_code, 403)
+        self.assertFalse(self.DN.objects.exists())
+        self.client.logout()
+        self.assertEqual(self.client.get(reverse("api_destinos_nomina")).status_code, 401)
 
     def test_tarjeta_muestra_enlace_a_ajustes(self):
         self.client.force_login(User.objects.create_user("admin"))
-        r = self.client.get(reverse("dashboardPresupuesto"))
-        tarjeta = {t["clave"]: t for t in r.context["tarjetas"]}["nomina"]
+        r = self.client.get(reverse("api_dashboard_presupuesto"))
+        tarjeta = {t["clave"]: t for t in r.json()["tarjetas"]}["nomina"]
         self.assertEqual(tarjeta["cuenta5"]["texto"], "Faltan destinos")
-        self.assertContains(r, reverse("ajustes_destinos_nomina"))
+        self.assertEqual(tarjeta["url_destinos"], reverse("ajustes_destinos_nomina"))
 
 
 class ParametrosDecimalesTests(TestCase):
@@ -1187,10 +1205,11 @@ class ParametrosDecimalesTests(TestCase):
         self.assertAlmostEqual(fila.enero, 1074400)
         self.assertAlmostEqual(fila.diciembre, 1611600)        # promedio (1.074.400 + 2.148.800) / 2
         # la pantalla lo muestra como se escribió, en un campo de texto (no numérico)
-        html = self.client.get(reverse("presupuestoNomina")).content.decode()
-        self.assertIn('id="incrementoComisiones" name="incrementoComisiones" inputmode="decimal"', html)
-        self.assertIn('value="7,44"', html)
-        self.assertIn('value="1423500"', html)
+        parametros = tablero_nomina(self.client)["parametros"]
+        self.assertEqual((parametros["incrementoComisiones"], parametros["salarioMinimo"]), ("7,44", "1423500"))
+        jsx = pantalla_nomina("TableroNomina.jsx")
+        self.assertIn("{ nombre: 'incrementoComisiones'", jsx)
+        self.assertIn('type="text" id={c.nombre} name={c.nombre} inputMode="decimal"', jsx)
 
     def test_rechaza_valores_imposibles_sin_guardar_nada(self):
         for campos, mensaje in ((dict(incrementoComisiones="744", incrementoIPC="6"), "demasiado alto"),
@@ -1337,14 +1356,14 @@ class ComisionesManualesSiguenElPorcentajeTests(TestCase):
         self.assertIn("demasiado alto", r.json()["msg"])
 
     def test_la_ventana_esta_en_el_tablero(self):
-        html = self.client.get(reverse("presupuestoNomina")).content.decode()
-        self.assertIn('id="dlgAjuste"', html)
-        self.assertIn("previa_ajuste", html)
+        jsx = pantalla_nomina("TableroNomina.jsx")
+        self.assertIn('id="dlgAjuste"', jsx)
+        self.assertIn("previa_ajuste", jsx)
 
     def test_tablero_muestra_valor_manual(self):
-        html = self.client.get(reverse("presupuestoNomina")).content.decode()
-        self.assertIn("$44.000.000", html)
-        self.assertIn("se ajustan cuando cambia el incremento de comisiones", html)
+        conceptos = {c["slug"]: c for g in tablero_nomina(self.client)["grupos"] for c in g["conceptos"]}
+        self.assertEqual(conceptos["comisiones"]["total_manual_fmt"], "44.000.000")
+        self.assertIn("se ajustan cuando cambia el incremento de comisiones", pantalla_nomina("TableroNomina.jsx"))
 
 
 class BonoCanastaTrimestralTests(TestCase):
@@ -1389,10 +1408,11 @@ class BonoCanastaTrimestralTests(TestCase):
         self.assertEqual(len(filas), 2)                           # sin duplicar al de la fila editada
 
     def test_aparece_en_el_tablero_y_tiene_su_tabla(self):
-        html = self.client.get(reverse("presupuestoNomina")).content.decode()
-        self.assertIn("Bono canasta trimestral", html)
-        self.assertIn(reverse("nomina_tabla", args=["bono_canasta_trimestral"]), html)
+        conceptos = {c["etiqueta"]: c for g in tablero_nomina(self.client)["grupos"] for c in g["conceptos"]}
+        self.assertEqual(conceptos["Bono canasta trimestral"]["url"],
+                         reverse("nomina_tabla", args=["bono_canasta_trimestral"]))
         self.assertEqual(self.client.get(reverse("nomina_tabla", args=["bono_canasta_trimestral"])).status_code, 200)
+        self.assertEqual(tabla_nomina(self.client, "bono_canasta_trimestral")["config"]["slug"], "bono_canasta_trimestral")
 
     def test_variantes_del_cargo(self):
         si = ["DIRECTOR TECNICO", "Director Técnico", "DIRECTORA TÉCNICA", "DIR. TECNICO", "DIR TECN.",
@@ -1507,13 +1527,13 @@ class RevertirRecalculoTests(TestCase):
             self.assertEqual(c.fetchone()[0], nomina_motor.RESPALDOS_A_GUARDAR)
 
     def test_boton_en_el_tablero(self):
-        html = self.client.get(reverse("presupuestoNomina")).content.decode()
-        self.assertIn('id="btnRevertir"', html)
-        self.assertIn("No hay ningún recálculo para revertir", html)           # deshabilitado
+        jsx = pantalla_nomina("TableroNomina.jsx")
+        self.assertIn('id="btnRevertir"', jsx)
+        self.assertIn("No hay ningún recálculo para revertir", jsx)            # deshabilitado
+        self.assertIn("Último recálculo que se puede revertir", jsx)
+        self.assertIsNone(tablero_nomina(self.client)["respaldo"])
         self.post("nomina_recalcular_todo")
-        html = self.client.get(reverse("presupuestoNomina")).content.decode()
-        self.assertIn('data-motivo="Recalcular todo"', html)
-        self.assertIn("Último recálculo que se puede revertir", html)
+        self.assertEqual(tablero_nomina(self.client)["respaldo"]["motivo"], "Recalcular todo")
 
     def test_lo_subido_a_cuenta5_queda_desactualizado(self):
         confirmar_nomina(True)
@@ -1521,6 +1541,10 @@ class RevertirRecalculoTests(TestCase):
         self.client.force_login(User.objects.create_user("NICOLAS"))            # aprobador: sube a Cuenta 5
         self.assertTrue(self.client.post(reverse("subir_cuenta5_nomina")).json()["success"])
         self.assertEqual(vpa.estado_cuenta5_nomina()["estado"], "subido")
+        # revertir es de nómina: el aprobador sin Nómina asignada no puede
+        self.assertEqual(self.post("nomina_revertir_recalculo").status_code, 403)
+        self.assertEqual(vpa.estado_cuenta5_nomina()["estado"], "subido")
+        self.client.force_login(User.objects.get(username="admin"))
         self.post("nomina_revertir_recalculo")
         self.assertEqual(vpa.estado_cuenta5_nomina()["estado"], "desactualizado")
 
@@ -1683,6 +1707,13 @@ class PermisosPresupuestoComercialTests(TestCase):
         self.assertGreaterEqual(len(rutas), 39)
         return rutas
 
+    # Pantallas (React): solo GET; a un POST responden 405 antes de mirar la sesión
+    PAGINAS = {"baseComercial", "presupuestoGeneralVentas", "presupuestoCentroVentas",
+               "presupuestoCentroSegmentoVentas", "presupuestoGeneralCostos", "presupuestoCentroCostos",
+               "presupuestoCentroSegmentoCostos", "vistaPresupuestoCentroSegmentoLineaCostos",
+               "vistaPresupuestoCentroSegmentoLineaVentas", "vistaImportarVentas", "vistaComparativoAnual",
+               "presupuestoComercial"}
+
     def test_sin_sesion_no_entra(self):
         for nombre, url in self.rutas():
             with self.subTest(nombre):
@@ -1691,7 +1722,7 @@ class PermisosPresupuestoComercialTests(TestCase):
                     self.assertEqual(r.status_code, 302)
                     self.assertIn("/login/", r["Location"])
                 r = self.client.post(url)
-                self.assertEqual(r.status_code, 401)
+                self.assertEqual(r.status_code, 405 if nombre in self.PAGINAS else 401)
 
     def test_sin_permiso_no_entra(self):
         self.client.force_login(User.objects.create_user("VENDEDOR"))
@@ -1699,8 +1730,24 @@ class PermisosPresupuestoComercialTests(TestCase):
             with self.subTest(nombre):
                 self.assertIn(self.client.get(url).status_code, (403, 405))   # 405: solo POST
                 r = self.client.post(url, HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+                if nombre in self.PAGINAS:
+                    self.assertEqual(r.status_code, 405)
+                    continue
                 self.assertEqual(r.status_code, 403)
                 self.assertIn("No tienes permisos", r.json()["msg"])
+
+    def test_paginas_son_de_react_y_niegan_sin_permiso(self):
+        self.assertTrue(self.PAGINAS <= {n for n, _ in self.rutas()})
+        self.client.force_login(User.objects.create_user("VENDEDOR"))
+        for nombre in self.PAGINAS:
+            with self.subTest(nombre):
+                r = self.client.get(reverse(nombre))
+                self.assertEqual(r.status_code, 403)
+                self.assertContains(r, '<meta name="estado-servidor" content="403">', status_code=403)
+        self.client.force_login(User.objects.create_user("admin"))
+        for nombre in self.PAGINAS:
+            with self.subTest(nombre):
+                self.assertContains(self.client.get(reverse(nombre)), '<meta name="estado-servidor" content="">')
 
     def test_admin_y_asignados_si_entran(self):
         from .models_presupuesto import AsignacionPresupuesto
@@ -1718,8 +1765,15 @@ class PermisosPresupuestoComercialTests(TestCase):
 
     def test_las_demas_rutas_no_se_tocan(self):
         # selección de cuentas contables la usan los presupuestos por área: sin el permiso comercial
+        # (solo pide sesión iniciada, no el permiso comercial)
         from . import views
-        self.assertFalse(hasattr(views.seleccion_cuentas_contables, "__wrapped__"))
+        sin_comercial = User.objects.create_user("SIN_COMERCIAL")
+        self.client.force_login(sin_comercial)
+        with mock.patch.object(views, "CuentasContables") as cuentas:  # tabla no gestionada por Django
+            cuentas.objects.values_list.return_value = []
+            self.assertEqual(self.client.get(reverse("seleccionCuentasContables")).status_code, 200)
+        self.client.logout()
+        self.assertEqual(self.client.get(reverse("seleccionCuentasContables")).status_code, 401)
         self.assertTrue(hasattr(views.obtener_presupuesto_comercial, "__wrapped__"))
 
 
@@ -1752,11 +1806,13 @@ class DestinosComercialesTests(TestCase):
                      **{m: 0 for m in MESES_N}).save()
 
     def url(self):
-        return reverse("ajustes_destinos_nomina")
+        return reverse("api_destinos_nomina")
+
+    def post(self, datos):
+        return self.client.post(self.url(), datos, content_type="application/json")
 
     def asignar(self, **destinos):
-        datos = {"seccion": "comerciales", **{f"comercial::{p}": d for p, d in destinos.items()}}
-        return self.client.post(self.url(), datos)
+        return self.post({f"comercial::{p}": d for p, d in destinos.items()})
 
     def test_lista_solo_los_cargos_comerciales(self):
         from .destinos_nomina import personas_comerciales
@@ -1773,43 +1829,43 @@ class DestinosComercialesTests(TestCase):
     def test_pantalla(self):
         r = self.client.get(self.url())
         self.assertEqual(r.status_code, 200)
-        self.assertContains(r, 'id="comerciales"')
-        for nombre in ("ANA ASESORA", "BETO AUXILIAR", "CAMI ASISTENTE"):
-            self.assertContains(r, nombre)
-        self.assertNotContains(r, "DORA GERENTE")
-        self.assertNotContains(r, "EVA CERO")
-        self.assertContains(r, 'name="comercial::5001"')
-        self.assertContains(r, 'value="VT-00027"')
-        self.assertNotContains(r, 'value="VT-00028"')
-        self.assertContains(r, "3 de 3 personas sin destino")
-        self.assertContains(r, 'name="destino::5003||ASISTENCIA TECNICA PROPIA"')   # la sección 020301 sigue
+        d = r.json()
+        # DORA GERENTE no es de la lista; EVA CERO está todo en 0
+        self.assertEqual([p["nombre"] for p in d["comerciales"]], ["ANA ASESORA", "BETO AUXILIAR", "CAMI ASISTENTE"])
+        self.assertEqual(d["prefijo_comercial"], "comercial::")
+        codigos = [o["codigo"] for o in d["opciones_comercial"]]
+        self.assertIn("VT-00027", codigos)
+        self.assertNotIn("VT-00028", codigos)
+        self.assertEqual(d["comerciales_sin_destino"], 3)
+        # la sección 020301 sigue
+        self.assertEqual([(p["persona"], [x["area_clave"] for x in p["partes"]]) for p in d["personas"]],
+                         [("5003", ["ASISTENCIA TECNICA PROPIA"])])
 
     def test_guardar_y_validar(self):
         r = self.asignar(**{"5001": "vt-00005", "5002": "VT-00027"})                  # minúsculas: se normaliza
-        self.assertEqual(r.status_code, 302)
-        self.assertIn("seccion=comerciales", r["Location"])
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["msg"], "Destinos guardados ✅")
         self.assertEqual(sorted(self.DN.objects.values_list("persona", "destino")),
                          [("5001", "VT-00005"), ("5002", "VT-00027")])
-        r = self.client.get(self.url())
-        self.assertContains(r, "1 de 3 personas sin destino")
+        self.assertEqual(r.json()["comerciales_sin_destino"], 1)
         # fuera de la lista (VT-00028 o un AT): no se guarda nada
         for malo in ("VT-00028", "AT-00001"):
             r = self.asignar(**{"5003": malo, "5001": "VT-00001"})
-            self.assertEqual(r.status_code, 200)
-            self.assertContains(r, "no está en la lista")
+            self.assertEqual(r.status_code, 400)
+            self.assertTrue(any("no está en la lista" in e for e in r.json()["errores"]))
         self.assertEqual(self.DN.objects.get(persona="5001").destino, "VT-00005")
         # quitar
         self.asignar(**{"5002": ""})
         self.assertFalse(self.DN.objects.filter(persona="5002").exists())
 
     def test_no_toca_los_destinos_de_020301(self):
-        self.client.post(self.url(), {"destino::5003||ASISTENCIA TECNICA PROPIA": "AT-00001"})
+        self.post({"destino::5003||ASISTENCIA TECNICA PROPIA": "AT-00001"})
         self.asignar(**{"5003": "VT-00003"})
         self.assertEqual(sorted(self.DN.objects.values_list("persona", "area", "destino")), [
             ("5003", "*CARGO COMERCIAL*", "VT-00003"), ("5003", "ASISTENCIA TECNICA PROPIA", "AT-00001")])
 
     def test_sube_con_el_destino_vt(self):
-        self.client.post(self.url(), {"destino::5003||ASISTENCIA TECNICA PROPIA": "AT-00001"})
+        self.post({"destino::5003||ASISTENCIA TECNICA PROPIA": "AT-00001"})
         # sin destinos comerciales la subida no se bloquea
         self.assertTrue(self.client.post(reverse("subir_cuenta5_nomina")).json()["success"])
         self.asignar(**{"5001": "VT-00010", "5003": "VT-00003"})
@@ -1958,8 +2014,8 @@ class NominaConfirmacionTests(TestCase):
         self.assertIn("no está confirmado", r.json()["msg"])
         self.assertFalse(Cuenta5Presupuestado.objects.exists())
 
-        r = self.client.get(reverse("dashboardPresupuesto"))
-        tarjeta = {t["clave"]: t for t in r.context["tarjetas"]}["nomina"]
+        r = self.client.get(reverse("api_dashboard_presupuesto"))
+        tarjeta = {t["clave"]: t for t in r.json()["tarjetas"]}["nomina"]
         self.assertEqual(tarjeta["cuenta5"]["texto"], "Sin confirmar como listo")
 
     def test_confirmar_y_quitar(self):
@@ -1983,12 +2039,14 @@ class NominaConfirmacionTests(TestCase):
 
     def test_pantalla_muestra_boton(self):
         self.client.force_login(self.admin)
-        r = self.client.get(reverse("presupuestoNomina"))
-        self.assertContains(r, "Confirmar presupuesto listo")
+        jsx = pantalla_nomina("TableroNomina.jsx")
+        for texto in ("Confirmar presupuesto listo", "Presupuesto confirmado como listo", "Quitar confirmación"):
+            self.assertIn(texto, jsx)
+        self.assertFalse(tablero_nomina(self.client)["confirmacion"]["listo"])
         self.confirmar(True)
-        r = self.client.get(reverse("presupuestoNomina"))
-        self.assertContains(r, "Presupuesto confirmado como listo")
-        self.assertContains(r, "Quitar confirmación")
+        confirmacion = tablero_nomina(self.client)["confirmacion"]
+        self.assertEqual((confirmacion["listo"], confirmacion["por"]), (True, "admin"))
+        self.assertRegex(confirmacion["en"], r"^\d{2}/\d{2}/\d{4} \d{2}:\d{2}$")
 
     def test_solo_usuarios_de_nomina(self):
         r = self.confirmar(True, usuario=User.objects.create_user("OTRO"))
@@ -2020,6 +2078,8 @@ class MiPresupuestoTests(TestCase):
         self.client.force_login(self.aprobador)
         self.assertRedirects(self.client.get(self.url), reverse("dashboardPresupuesto"),
                              fetch_redirect_response=False)
+        # En `pnpm dev` la página no pasa por Django: React redirige con lo que dice el API
+        self.assertEqual(self.api()["redirigir"], reverse("dashboardPresupuesto"))
 
     def test_un_area_abierta_entra_directo(self):
         asignar(self.usuario, AREA)
@@ -2027,6 +2087,7 @@ class MiPresupuestoTests(TestCase):
         r = self.client.get(self.url)
         self.assertRedirects(r, reverse("tabla_auxiliar_sede", args=[AREA]), fetch_redirect_response=False)
         self.assertEqual(self.client.get(r["Location"]).status_code, 200)
+        self.assertEqual(self.api()["redirigir"], reverse("tabla_auxiliar_sede", args=[AREA]))
 
     def test_nomina_y_comercial_entran_directo(self):
         for clave, destino in (("nomina", "presupuestoNomina"), ("comercial", "baseComercial")):
@@ -2035,11 +2096,16 @@ class MiPresupuestoTests(TestCase):
             self.client.force_login(self.usuario)
             self.assertRedirects(self.client.get(self.url), reverse(destino), fetch_redirect_response=False)
 
+    def api(self):
+        r = self.client.get(reverse("api_mi_presupuesto"))
+        self.assertEqual(r.status_code, 200)
+        return r.json()
+
     def test_sin_asignacion_ve_aviso(self):
         self.client.force_login(self.usuario)
         r = self.client.get(self.url)
-        self.assertEqual(r.status_code, 200)
-        self.assertContains(r, "Todavía no tienes un presupuesto asignado")
+        self.assertEqual(r.status_code, 200)                  # pantalla de React con el aviso
+        self.assertEqual(self.api(), {"redirigir": None, "destinos": [], "nombre": "PLOZANO"})
 
     def test_varios_presupuestos_elige(self):
         asignar(self.usuario, AREA)
@@ -2048,8 +2114,11 @@ class MiPresupuestoTests(TestCase):
         self.client.force_login(self.usuario)
         r = self.client.get(self.url)
         self.assertEqual(r.status_code, 200)
-        self.assertContains(r, reverse("tabla_auxiliar_sede", args=[AREA]))
-        self.assertContains(r, reverse("tabla_auxiliar_sede", args=["tecnologia"]))
+        datos = self.api()
+        self.assertIsNone(datos["redirigir"])
+        self.assertEqual({d["url"] for d in datos["destinos"]},
+                         {reverse("tabla_auxiliar_sede", args=[AREA]), reverse("tabla_auxiliar_sede", args=["tecnologia"])})
+        self.assertTrue(all(d["editable"] for d in datos["destinos"]))
 
     def test_plazo_cerrado_no_redirige_y_ofrece_solo_consulta(self):
         asignar(self.usuario, AREA)
@@ -2057,9 +2126,12 @@ class MiPresupuestoTests(TestCase):
         self.client.force_login(self.usuario)
         r = self.client.get(self.url)
         self.assertEqual(r.status_code, 200)
-        self.assertContains(r, "Plazo cerrado")
-        self.assertContains(r, reverse("presupuesto_aprobado_sede", args=[AREA]))
-        self.assertNotContains(r, reverse("tabla_auxiliar_sede", args=[AREA]))
+        datos = self.api()
+        self.assertIsNone(datos["redirigir"])
+        [d] = datos["destinos"]
+        self.assertFalse(d["editable"])                       # "Plazo cerrado … solo consulta"
+        self.assertEqual(d["url"], reverse("presupuesto_aprobado_sede", args=[AREA]))
+        self.assertEqual(d["fecha_limite"], (timezone.localdate() - datetime.timedelta(days=1)).isoformat())
 
     def test_ignora_claves_que_ya_no_existen(self):
         AsignacionPresupuesto.objects.create(usuario=self.usuario, presupuesto="area-borrada")
@@ -2124,6 +2196,7 @@ class PanelAsignacionesTests(TestCase):
     def test_solo_el_aprobador(self):
         self.client.force_login(self.usuario)
         self.assertEqual(self.client.get(reverse("ajustes_asignaciones")).status_code, 403)
+        self.assertEqual(self.client.get(reverse("api_asignaciones")).status_code, 403)
         r = self.guardar(usuario=self.usuario.id, presupuesto=AREA, accion="asignar")
         self.assertEqual(r.status_code, 403)
         self.assertFalse(AsignacionPresupuesto.objects.exists())
@@ -2131,10 +2204,11 @@ class PanelAsignacionesTests(TestCase):
     def test_pantalla_lista_usuarios_presupuestos_y_url_unica(self):
         asignar(self.usuario, AREA)
         self.client.force_login(self.aprobador)
-        r = self.client.get(reverse("ajustes_asignaciones"))
+        self.assertEqual(self.client.get(reverse("ajustes_asignaciones")).status_code, 200)
+        r = self.client.get(reverse("api_asignaciones"))
         self.assertEqual(r.status_code, 200)
-        self.assertContains(r, "http://testserver" + reverse("mi_presupuesto"))
-        datos = r.context["datos"]
+        datos = r.json()
+        self.assertEqual(datos["url_unica"], "http://testserver" + reverse("mi_presupuesto"))
         self.assertEqual([u["username"] for u in datos["usuarios"]], ["NICOLAS", "PLOZANO"])  # sin inactivos
         self.assertTrue(next(u for u in datos["usuarios"] if u["username"] == "NICOLAS")["aprobador"])
         claves = [p["clave"] for p in datos["presupuestos"]]
@@ -2143,9 +2217,9 @@ class PanelAsignacionesTests(TestCase):
 
     def test_url_unica_con_https_detras_del_proxy(self):
         self.client.force_login(self.aprobador)
-        r = self.client.get(reverse("ajustes_asignaciones"), HTTP_X_FORWARDED_PROTO="https",
+        r = self.client.get(reverse("api_asignaciones"), HTTP_X_FORWARDED_PROTO="https",
                             HTTP_HOST="herramientas.up.railway.app")
-        self.assertEqual(r.context["url_unica"], "https://herramientas.up.railway.app" + reverse("mi_presupuesto"))
+        self.assertEqual(r.json()["url_unica"], "https://herramientas.up.railway.app" + reverse("mi_presupuesto"))
 
     def test_asignar_y_quitar(self):
         self.client.force_login(self.aprobador)
@@ -2174,9 +2248,9 @@ class PanelAsignacionesTests(TestCase):
         self.assertFalse(AsignacionPresupuesto.objects.exists())
 
     def test_link_en_el_menu_de_ajustes(self):
-        self.client.force_login(self.aprobador)
-        r = self.client.get(reverse("ajustes_plazos_edicion"))
-        self.assertContains(r, reverse("ajustes_asignaciones"))
+        # Menú de las pantallas de presupuesto (LayoutPresupuesto.jsx); ya no quedan plantillas
+        menu = (Path(__file__).resolve().parent.parent / "frontend" / "src" / "componentes" / "LayoutPresupuesto.jsx")
+        self.assertIn(reverse("ajustes_asignaciones"), menu.read_text(encoding="utf-8"))
 
 
 class MigracionAsignacionesTests(TransactionTestCase):
@@ -2282,18 +2356,21 @@ class AgrupacionCuentasPantallaTests(TestCase):
     def test_solo_el_aprobador(self):
         self.client.force_login(self.area)
         self.assertEqual(self.client.get(reverse("ajustes_agrupacion_cuentas")).status_code, 403)
+        self.assertEqual(self.client.get(reverse("api_agrupacion_cuentas")).status_code, 403)
         self.assertEqual(self.guardar(codigo="X1", nombre="x").status_code, 403)
         self.assertEqual(self.post("eliminar_agrupacion_cuenta", {"id": 1}).status_code, 403)
         self.assertEqual(self.post("vista_previa_agrupacion_cuenta", {}).status_code, 403)
 
     def test_pantalla_lista_las_reglas_migradas(self):
         self.client.force_login(self.aprobador)
-        r = self.client.get(reverse("ajustes_agrupacion_cuentas"))
+        self.assertEqual(self.client.get(reverse("ajustes_agrupacion_cuentas")).status_code, 200)
+        r = self.client.get(reverse("api_agrupacion_cuentas"))
         self.assertEqual(r.status_code, 200)
-        filas = {f["codigo"]: f for f in r.context["datos"]["filas"]}
+        filas = {f["codigo"]: f for f in r.json()["filas"]}
         self.assertEqual(filas["54100207_54100211"]["cuentas"][0], "54100207")
         self.assertEqual(filas["5230"]["prefijos"], ["5230"])
-        self.assertContains(r, reverse("ajustes_agrupacion_cuentas"))     # enlace en el menú
+        menu = (Path(__file__).resolve().parent.parent / "frontend" / "src" / "componentes" / "LayoutPresupuesto.jsx")
+        self.assertIn(reverse("ajustes_agrupacion_cuentas"), menu.read_text(encoding="utf-8"))   # enlace en el menú
 
     def test_agregar_cuenta_a_un_grupo_cambia_el_consolidado(self):
         from .agrupacion_cuentas import cargar_reglas
@@ -2374,6 +2451,50 @@ class AgrupacionCuentasPantallaTests(TestCase):
         self.assertEqual(f["destino"], "54100207_54100211")
 
 
+def pantalla_area(nombre):
+    """Código de una pantalla de React del presupuesto por área (frontend/src/paginas/presupuesto/area/)."""
+    return (Path(__file__).resolve().parent.parent / "frontend" / "src" / "paginas" / "presupuesto" / "area"
+            / nombre).read_text(encoding="utf-8")
+
+
+def pantalla_nomina(nombre):
+    """Código de una pantalla de React de nómina (frontend/src/paginas/presupuesto/nomina/)."""
+    return (Path(__file__).resolve().parent.parent / "frontend" / "src" / "paginas" / "presupuesto" / "nomina"
+            / nombre).read_text(encoding="utf-8")
+
+
+def pantalla_consolidado(nombre):
+    """Código de las pantallas del aprobador en React (frontend/src/paginas/presupuesto/consolidado/)."""
+    return (Path(__file__).resolve().parent.parent / "frontend" / "src" / "paginas" / "presupuesto" / "consolidado"
+            / nombre).read_text(encoding="utf-8")
+
+
+def js_estatico(nombre):
+    """Un JS clásico de presupuestoApp/static/js (el de las tablas de esas pantallas)."""
+    return (Path(__file__).resolve().parent / "static" / "js" / nombre).read_text(encoding="utf-8")
+
+
+def config_pantalla(client, pantalla):
+    """Lo que antes ponía la plantilla de una pantalla del aprobador (api_pantalla_consolidado)."""
+    r = client.get(reverse("api_pantalla_consolidado", args=[pantalla]))
+    assert r.status_code == 200, r.content
+    return r.json()
+
+
+def tablero_nomina(client):
+    """Datos del tablero de nómina (lo que antes pintaba dashboard_nomina.html)."""
+    r = client.get(reverse("api_tablero_nomina"))
+    assert r.status_code == 200, r.content
+    return r.json()
+
+
+def tabla_nomina(client, tipo):
+    """Configuración de la pantalla de un concepto (lo que antes iba en pt-config / pt-listas)."""
+    r = client.get(reverse("api_tabla_nomina", args=[tipo]))
+    assert r.status_code == 200, r.content
+    return r.json()
+
+
 class CerrarSesionEnGrillasTests(TestCase):
     def test_pantallas_de_presupuesto_tienen_cerrar_sesion(self):
         usuario = User.objects.create_user("PLOZANO", first_name="Pilar")
@@ -2381,11 +2502,16 @@ class CerrarSesionEnGrillasTests(TestCase):
         abrir_plazo()
         self.client.force_login(usuario)
         for url in (reverse("tabla_auxiliar_sede", args=[AREA]), reverse("presupuesto_aprobado_sede", args=[AREA])):
-            r = self.client.get(url)
-            self.assertContains(r, 'action="%s"' % reverse("logout"))
-            self.assertContains(r, "Hola, Pilar")
+            self.assertEqual(self.client.get(url).status_code, 200)
         self.client.force_login(User.objects.create_user("NICOLAS"))
-        self.assertContains(self.client.get(reverse("presupuesto_sede", args=[AREA])), "Cerrar sesión")
+        self.assertEqual(self.client.get(reverse("presupuesto_sede", args=[AREA])).status_code, 200)
+        # Las tres pantallas (React) llevan la barra con el saludo y "Cerrar sesión"
+        barra = pantalla_area("EsqueletoGrilla.jsx")
+        self.assertIn("/api/auth/logout/", barra)
+        self.assertIn("Hola, {usuario.nombre || usuario.username}", barra)
+        self.assertIn("Cerrar sesión", barra)
+        for pantalla in ("AuxiliarSede.jsx", "RevisionSede.jsx", "SoloLecturaSede.jsx"):
+            self.assertIn("<BarraUsuario />", pantalla_area(pantalla))
 
 
 class ComercialGastosTests(TransactionTestCase):
@@ -2438,16 +2564,20 @@ class ComercialGastosVistasTests(TestCase):
         self.client.force_login(usuario)
         r = self.client.get(reverse("mi_presupuesto"))
         self.assertRedirects(r, "/presupuesto/area/comercial-gastos/auxiliar/", fetch_redirect_response=False)
-        self.assertContains(self.client.get(r["Location"]), "Presupuesto Comercial y Gastos")
+        self.assertEqual(self.client.get(r["Location"]).status_code, 200)
+        # La pantalla (React) titula "Presupuesto <sede_label>"
+        self.assertEqual(self.client.get(reverse("api_auxiliar_sede", args=["comercial-gastos"])).json()["sede_label"],
+                         "Comercial y Gastos")
         # Un enlace viejo guardado sigue funcionando.
         self.assertRedirects(self.client.get("/presupuesto/area/comercial-costos/auxiliar/"),
                              "/presupuesto/area/comercial-gastos/auxiliar/", fetch_redirect_response=False)
 
     def test_tarjeta_del_dashboard(self):
         self.client.force_login(User.objects.create_user("NICOLAS"))
-        r = self.client.get(reverse("dashboardPresupuesto"))
-        self.assertContains(r, "Comercial y Gastos")
-        self.assertContains(r, "/presupuesto/area/comercial-gastos/")
+        tarjetas = self.client.get(reverse("api_dashboard_presupuesto")).json()["tarjetas"]
+        tarjeta = next(t for t in tarjetas if t["clave"] == "comercial-gastos")
+        self.assertEqual(tarjeta["titulo"], "Comercial y Gastos")
+        self.assertTrue(tarjeta["url_ver"].startswith("/presupuesto/area/comercial-gastos/"))
 
 
 class OrdenCuentasNombresTests(TestCase):
@@ -2498,11 +2628,11 @@ class OrdenCuentasNombresTests(TestCase):
         self.assertEqual(OrdenCuenta.objects.get(mcncuenta="5230").ctanombre, "Gastos no operacionales")
 
     def test_aviso_de_orden_vacia_solo_si_esta_vacia(self):
-        r = self.client.get(reverse("ajustes_agrupacion_cuentas"))
-        self.assertTrue(r.context["datos"]["orden_vacia"])
+        r = self.client.get(reverse("api_agrupacion_cuentas"))
+        self.assertTrue(r.json()["orden_vacia"])
         OrdenCuenta.objects.create(mcncuenta="1", orden=10)
-        r = self.client.get(reverse("ajustes_agrupacion_cuentas"))
-        self.assertFalse(r.context["datos"]["orden_vacia"])
+        r = self.client.get(reverse("api_agrupacion_cuentas"))
+        self.assertFalse(r.json()["orden_vacia"])
 
 
 class CambiarCodigoFilaTests(TestCase):
@@ -2551,8 +2681,8 @@ class CambiarCodigoFilaTests(TestCase):
                                       codigo="541099").status_code, 400)
 
     def test_lista_indica_si_el_codigo_es_fijo(self):
-        r = self.client.get(reverse("ajustes_agrupacion_cuentas"))
-        filas = {f["codigo"]: f for f in r.context["datos"]["filas"]}
+        r = self.client.get(reverse("api_agrupacion_cuentas"))
+        filas = {f["codigo"]: f for f in r.json()["filas"]}
         self.assertEqual(filas["54100207_54100211"]["codigo_fijo"], "")
         self.assertTrue(filas["5415"]["codigo_fijo"])
         self.assertTrue(filas["AT-00003"]["codigo_fijo"])
@@ -2585,6 +2715,7 @@ class FilasCalculadasTests(TestCase):
     def test_solo_el_aprobador(self):
         self.client.force_login(self.area)
         self.assertEqual(self.client.get(reverse("ajustes_filas_calculadas")).status_code, 403)
+        self.assertEqual(self.client.get(reverse("api_filas_calculadas")).status_code, 403)
         self.assertEqual(self.post("guardar_fila_calculada", {"clave": "51"}).status_code, 403)
         self.assertEqual(self.post("restaurar_fila_calculada", {"clave": "51"}).status_code, 403)
         self.assertEqual(self.post("vista_previa_fila_calculada", {"clave": "51"}).status_code, 403)
@@ -2593,6 +2724,9 @@ class FilasCalculadasTests(TestCase):
         from .models import SubtotalCuentas
         self.client.force_login(self.aprobador)
         self.assertEqual(self.client.get(reverse("ajustes_filas_calculadas")).status_code, 200)
+        r = self.client.get(reverse("api_filas_calculadas"))
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("OtrosIngresos", [f["clave"] for f in r.json()["filas"]])
         r = self.post("guardar_fila_calculada",
                       {"clave": "OtrosIngresos", "cuentas": "41659505, at-00003 41659505", "prefijos": ["4250"]})
         self.assertEqual(r.status_code, 200, r.content)
@@ -2637,12 +2771,14 @@ class FilasCalculadasTests(TestCase):
         self.client.force_login(self.aprobador)
         self.post("guardar_fila_calculada", {"clave": "GastosPorServicios", "cuentas": ["5", "6", "5230", "529595"]})
         for nombre in ("consolidado_general", "presupuestado_general", "comparativo_general"):
-            r = self.client.get(reverse(nombre))
-            self.assertEqual(r.status_code, 200, nombre)
-            self.assertEqual(r.context["subtotales"]["GastosPorServicios"]["cuentas"], ["5", "6", "5230", "529595"])
-            html = r.content.decode()
-            self.assertIn('id="configSubtotales"', html, nombre)
-            self.assertRegex(html, r"js/subtotales\.js\?v=\d+")
+            self.assertEqual(self.client.get(reverse(nombre)).status_code, 200, nombre)
+            pantalla = nombre.replace("_", "-")
+            datos = config_pantalla(self.client, pantalla)
+            self.assertEqual(datos["subtotales"]["GastosPorServicios"]["cuentas"], ["5", "6", "5230", "529595"])
+        # React deja la configuración en #configSubtotales, donde la lee subtotales.js
+        self.assertIn('id="configSubtotales"', pantalla_consolidado("ConsolidadoGeneral.jsx"))
+        self.assertIn("/static/js/subtotales.js", pantalla_consolidado("comun.jsx"))
+        self.assertIn('getElementById("configSubtotales")', js_estatico("subtotales.js"))
 
 
 class SubidaLotesExcelTests(TestCase):
@@ -3000,14 +3136,16 @@ class QuitarCuenta5YRevisionTests(TestCase):
         self.assertEqual(self.quitar("no-existe").status_code, 404)
 
     def test_revision_muestra_estado_y_botones(self):
-        r = self.client.get(reverse("presupuesto_sede", args=[AREA]))
-        self.assertEqual(r.status_code, 200)
-        self.assertEqual(r.context["cuenta5"]["estado"], "pendiente")
-        self.assertContains(r, 'id="estadoCuenta5"')
-        self.assertContains(r, "Subir presupuesto")
-        self.assertContains(r, "Eliminar de presupuesto")
-        self.assertNotContains(r, "Quitar de Cuenta 5")
-        self.assertContains(r, reverse("quitar_cuenta5_sede", args=[AREA]))
+        self.assertEqual(self.client.get(reverse("presupuesto_sede", args=[AREA])).status_code, 200)
+        self.assertEqual(self.client.get(reverse("api_revision_sede", args=[AREA])).json()["cuenta5"]["estado"],
+                         "pendiente")
+        pantalla = pantalla_area("RevisionSede.jsx")
+        self.assertIn('id="cuenta5Grupo"', pantalla)
+        self.assertIn("Subir presupuesto", pantalla)
+        self.assertIn("Eliminar de presupuesto", pantalla)
+        self.assertNotIn("Quitar de Cuenta 5", pantalla)
+        self.assertIn("/quitar-cuenta5/", pantalla)
+        self.assertTrue(reverse("quitar_cuenta5_sede", args=[AREA]).endswith("/quitar-cuenta5/"))
 
 
 class TextosYAniosTests(TestCase):
@@ -3019,15 +3157,20 @@ class TextosYAniosTests(TestCase):
         self.client.force_login(self.admin)
 
     def test_tarjetas_dicen_subir_presupuesto(self):
-        r = self.client.get(reverse("dashboardPresupuesto"))
-        self.assertContains(r, "Subir presupuesto")
-        self.assertNotContains(r, "Subir a Cuenta 5")
+        # Los textos de los botones están en la pantalla de React
+        pantalla = (Path(__file__).resolve().parent.parent / "frontend" / "src" / "paginas" / "presupuesto"
+                    / "DashboardPresupuestos.jsx").read_text(encoding="utf-8")
+        self.assertIn("Subir presupuesto", pantalla)
+        self.assertNotIn("Subir a Cuenta 5", pantalla)
 
     def test_comparativo_usa_anio_actual_y_siguiente(self):
-        r = self.client.get(reverse("comparativo_general"))
+        datos = config_pantalla(self.client, "comparativo-general")
         actual = timezone.localdate().year
-        self.assertContains(r, f"const ANIO_C = '-{actual % 100:02d}';")
-        self.assertContains(r, f"const ANIO_P = '-{(actual + 1) % 100:02d}';")
+        self.assertEqual(datos["sufijo_consolidado"], f"-{actual % 100:02d}")
+        self.assertEqual(datos["sufijo_presupuestado"], f"-{(actual + 1) % 100:02d}")
+        js = js_estatico("comparativo_general.js")
+        self.assertIn("const ANIO_C = CONFIG_PANTALLA.sufijo_consolidado;", js)
+        self.assertIn("const ANIO_P = CONFIG_PANTALLA.sufijo_presupuestado;", js)
 
 
 class TextosBotonesGrillaTests(TestCase):
@@ -3036,9 +3179,10 @@ class TextosBotonesGrillaTests(TestCase):
         self.client.force_login(User.objects.get(username="NICOLAS"))
         PresupuestoArea.objects.bulk_create(filas_verticales(
             [fila("A")], area=AREA, etapa="proyectado", version=1, fecha_version=timezone.localdate()))
-        r = self.client.get(reverse("presupuesto_sede", args=[AREA]))
+        self.assertEqual(self.client.get(reverse("presupuesto_sede", args=[AREA])).status_code, 200)
+        barra = pantalla_area("EsqueletoGrilla.jsx")
         for texto in ("Exportar a Excel esta tabla", "Descargar plantilla vacía", "Importar archivo Excel"):
-            self.assertContains(r, texto)
+            self.assertIn(texto, barra)
 
 
 class EliminarConsolidadoBaseTests(TestCase):
@@ -3104,7 +3248,7 @@ class EliminarConsolidadoBaseTests(TestCase):
 
     def test_requiere_sesion(self):
         self.client.logout()
-        self.assertEqual(self.post(accion="contar", filtros={}).status_code, 302)
+        self.assertEqual(self.post(accion="contar", filtros={}).status_code, 401)
 
     def test_borrar_todo_por_sede_tolera_mayusculas(self):
         r = self.client.post(reverse("borrar_consolidado_total_base"),
@@ -3408,9 +3552,13 @@ class GuardadoDuranteDespliegueTests(TestCase):
     def test_pantallas_cargan_envio_seguro_antes_que_la_grilla(self):
         PresupuestoArea.objects.bulk_create(filas_verticales(
             [fila("A")], area=AREA, etapa="proyectado", version=1, fecha_version=timezone.localdate()))
-        html = self.client.get(reverse("presupuesto_sede", args=[AREA])).content.decode()
-        self.assertLess(html.index("js/envio_seguro.js"), html.index("js/grilla_presupuesto.js"))
-        self.assertIn('usuario: "NICOLAS"', html)
+        self.assertEqual(self.client.get(reverse("presupuesto_sede", args=[AREA])).status_code, 200)
+        carga = pantalla_area("grilla.js")
+        self.assertLess(carga.index("cargarScript('/static/js/envio_seguro.js'"),
+                        carga.index("cargarScript('/static/js/grilla_presupuesto.js'"))
+        # La grilla guarda a nombre del usuario de la sesión (EnvioSeguro separa los respaldos por usuario)
+        self.assertEqual(self.client.get(reverse("api_revision_sede", args=[AREA])).json()["usuario"], "NICOLAS")
+        self.assertIn("usuario: datos.usuario", pantalla_area("RevisionSede.jsx"))
 
 
 class ProyeccionSoloLineasDelAnioActualTests(TestCase):
@@ -3569,38 +3717,47 @@ class PresupuestoComercialGuardadoTests(TestCase):
 
     def test_presupuestado_general_ya_no_genera_ventas_al_entrar(self):
         # Al entrar solo carga lo guardado; generar solo pasa al pulsar "Recalcular presupuesto de ventas".
-        html = self.client.get(reverse("presupuestado_general")).content.decode()
-        self.assertEqual(html.count("fetch(URL_GENERAR_VENTAS"), 1)
-        self.assertGreater(html.index("fetch(URL_GENERAR_VENTAS"),
-                           html.index("btnRecalcular.addEventListener('click'"))
+        js = js_estatico("presupuestado_general.js")
+        self.assertEqual(js.count("fetch(URL_GENERAR_VENTAS"), 1)
+        self.assertGreater(js.index("fetch(URL_GENERAR_VENTAS"),
+                           js.index("btnRecalcular.addEventListener('click'"))
 
     def test_pantalla_comercial_usa_envio_seguro_y_genera_ventas(self):
-        html = self.client.get(reverse("presupuestoComercial")).content.decode()
-        self.assertIn("js/envio_seguro.js", html)
-        self.assertIn(reverse("generar_presupuesto_ventas"), html)
-        self.assertIn('name="csrf-token"', html)
-        self.assertIn('id="recalcularVentasBtn"', html)                     # admin puede generar
+        # La pantalla es de React; las URLs que usa están en su código
+        self.assertEqual(self.client.get(reverse("presupuestoComercial")).status_code, 200)
+        jsx = (Path(__file__).resolve().parent.parent / "frontend" / "src" / "paginas" / "presupuesto"
+               / "comercial" / "PresupuestoComercial.jsx").read_text(encoding="utf-8")
+        self.assertIn("/static/js/envio_seguro.js", jsx)
+        self.assertIn(f"'{reverse('generar_presupuesto_ventas')}'", jsx)
+        self.assertIn(f"'{reverse('guardar_presupuesto_comercial')}'", jsx)
+        self.assertTrue(self.client.get(reverse("api_comercial")).json()["puede_generar_ventas"])   # admin
 
     def test_boton_recalcular_en_presupuestado_general(self):
-        html = self.client.get(reverse("presupuestado_general")).content.decode()
-        self.assertIn('id="recalcularVentasBtn"', html)
-        self.assertIn(reverse("generar_presupuesto_ventas"), html)
+        self.assertTrue(config_pantalla(self.client, "presupuestado-general")["puede_generar_ventas"])   # admin
+        jsx = pantalla_consolidado("PresupuestadoGeneral.jsx")
+        self.assertIn('id="recalcularVentasBtn"', jsx)
+        self.assertIn("datos.puede_generar_ventas &&", jsx)
+        self.assertIn(f"'{reverse('generar_presupuesto_ventas')}'", js_estatico("presupuestado_general.js"))
 
     def test_boton_recalcular_solo_para_quien_puede_generar(self):
-        self.client.force_login(User.objects.create_user("OTRO"))
-        html = self.client.get(reverse("presupuestoComercial")).content.decode()
-        self.assertNotIn('id="recalcularVentasBtn"', html)
+        from .models_presupuesto import AsignacionPresupuesto
+        otro = User.objects.create_user("OTRO")
+        AsignacionPresupuesto.objects.create(usuario=otro, presupuesto="comercial")
+        self.client.force_login(otro)
+        self.assertFalse(self.client.get(reverse("api_comercial")).json()["puede_generar_ventas"])
 
 
 class CerrarSesionComercialTests(TestCase):
     def test_pantallas_comerciales_tienen_cerrar_sesion(self):
+        # El saludo y "Cerrar sesión" los pinta LayoutComercial.jsx (todas las pantallas comerciales)
+        layout = (Path(__file__).resolve().parent.parent / "frontend" / "src" / "paginas" / "presupuesto"
+                  / "comercial" / "LayoutComercial.jsx").read_text(encoding="utf-8")
+        self.assertIn("Cerrar sesión", layout)
+        self.assertIn("/api/auth/logout/", layout)
+        self.assertIn("Hola, {usuario.nombre || usuario.username}", layout)
         User.objects.create_user("admin", first_name="Ana")
         self.client.force_login(User.objects.get(username="admin"))
-        for nombre in ("presupuestoComercial", "vistaComparativoAnual"):
-            r = self.client.get(reverse(nombre))
-            self.assertContains(r, "Cerrar sesión")
-            self.assertContains(r, f'action="{reverse("logout")}"')
-            self.assertContains(r, "Hola, Ana")
+        self.assertEqual(self.client.get(reverse("api_me")).json()["usuario"]["nombre"], "Ana")
 
 
 class DobleVersionAlSubirTests(TestCase):
@@ -3653,11 +3810,11 @@ class DobleVersionAlSubirTests(TestCase):
         aprobado = self.client.get(reverse("obtener_presupuesto_aprobado_sede", args=[AREA])).json()["data"]
         self.assertEqual([(f["mcndetalle"], f["enero"]) for f in aprobado], [("A", 999_999)])
 
-        r = self.client.get(reverse("presupuesto_sede", args=[AREA]))
-        v1 = r.context["versiones"][0]
+        v1 = self.client.get(reverse("api_revision_sede", args=[AREA])).json()["versiones"][0]
         self.assertTrue(v1["con_copia"])
         self.assertEqual(v1["total_enviado"], total_de(fila("A", 5)) + total_de(fila("B", 6)))
-        self.assertContains(r, reverse("presupuesto_preaprobado_sede", args=[AREA, 999999]))
+        self.assertIn("/enviado/${v}/", pantalla_area("RevisionSede.jsx"))
+        self.assertEqual(reverse("presupuesto_preaprobado_sede", args=[AREA, 7]), f"/presupuesto/area/{AREA}/enviado/7/")
 
     def test_borrar_version_borra_las_tres_copias(self):
         self.subir([fila("A", 5)])
@@ -3670,11 +3827,13 @@ class DobleVersionAlSubirTests(TestCase):
     def test_vista_de_auditoria(self):
         self.subir([fila("A", 5)])
         self.client.force_login(self.aprobador)
-        r = self.client.get(reverse("presupuesto_preaprobado_sede", args=[AREA, 1]))
-        self.assertContains(r, "lo que envió el área (v1)")
-        self.assertContains(r, reverse("obtener_presupuesto_preaprobado_sede", args=[AREA, 1]))
+        self.assertEqual(self.client.get(reverse("presupuesto_preaprobado_sede", args=[AREA, 1])).status_code, 200)
+        datos = self.client.get(reverse("api_enviado_sede", args=[AREA, 1])).json()
+        self.assertIn("lo que envió el área (v1)", datos["titulo"])
+        self.assertEqual(datos["url_obtener"], reverse("obtener_presupuesto_preaprobado_sede", args=[AREA, 1]))
         self.client.force_login(self.intruso)
         self.assertEqual(self.client.get(reverse("presupuesto_preaprobado_sede", args=[AREA, 1])).status_code, 403)
+        self.assertEqual(self.client.get(reverse("api_enviado_sede", args=[AREA, 1])).status_code, 403)
         self.assertEqual(self.client.get(reverse("obtener_presupuesto_preaprobado_sede", args=[AREA, 1])).status_code, 403)
 
     def test_version_antigua_sin_copia(self):
@@ -3682,10 +3841,9 @@ class DobleVersionAlSubirTests(TestCase):
         PresupuestoArea.objects.bulk_create(filas_verticales(
             [fila("A")], area=AREA, etapa="proyectado", version=1, fecha_version=timezone.localdate()))
         self.client.force_login(self.aprobador)
-        r = self.client.get(reverse("presupuesto_sede", args=[AREA]))
-        self.assertFalse(r.context["versiones"][0]["con_copia"])
-        r = self.client.get(reverse("presupuesto_preaprobado_sede", args=[AREA, 1]))
-        self.assertContains(r, "no tiene copia de lo que envió el área")
+        self.assertFalse(self.client.get(reverse("api_revision_sede", args=[AREA])).json()["versiones"][0]["con_copia"])
+        aviso = self.client.get(reverse("api_enviado_sede", args=[AREA, 1])).json()["aviso"]
+        self.assertIn("no tiene copia de lo que envió el área", "".join(texto for texto, _ in aviso))
 
     def test_la_copia_no_entra_en_cuenta5_ni_en_consolidados(self):
         self.subir([fila("A", 5)])
@@ -3774,10 +3932,11 @@ class ActualizarBorradorDelAreaTests(TestCase):
 
     def test_revision_muestra_boton_y_busqueda(self):
         self.preparar()
-        r = self.client.get(reverse("presupuesto_sede", args=[AREA]))
-        self.assertContains(r, "Actualizar preaprobado o aprobado")
-        self.assertContains(r, 'id="busquedaGrilla"')
-        self.assertEqual(r.context["borrador_filas"], 2)
+        self.assertEqual(self.client.get(reverse("presupuesto_sede", args=[AREA])).status_code, 200)
+        pantalla = pantalla_area("RevisionSede.jsx")
+        self.assertIn("Actualizar preaprobado o aprobado", pantalla)
+        self.assertIn('id="busquedaGrilla"', pantalla)
+        self.assertEqual(self.client.get(reverse("api_revision_sede", args=[AREA])).json()["borrador_filas"], 2)
 
 
 class NominaAutoguardadoTests(TestCase):
@@ -3840,16 +3999,16 @@ class NominaAutoguardadoTests(TestCase):
         self.assertEqual(r.status_code, 503)
 
     def test_pantalla_sin_boton_guardar_y_con_autoguardado(self):
-        html = self.client.get(reverse("nomina_tabla", args=["sueldos"])).content.decode()
-        self.assertNotIn('data-rol="guardar"', html)
-        self.assertIn('data-rol="estado"', html)
-        self.assertIn('"usuario": "admin"', html)
+        jsx = pantalla_nomina("TablaNomina.jsx")
+        self.assertNotIn('data-rol="guardar"', jsx)
+        self.assertIn('data-rol="estado"', jsx)
+        self.assertEqual(tabla_nomina(self.client, "sueldos")["config"]["usuario"], "admin")
 
     def test_tablero_boton_parametros_en_su_panel(self):
-        html = self.client.get(reverse("presupuestoNomina")).content.decode()
-        barra = html.split('<div class="pt-barra">')[1].split("</div>")[0]
+        jsx = pantalla_nomina("TableroNomina.jsx")
+        barra = jsx.split('<div className="pt-barra">')[1].split("</div>")[0]
         self.assertNotIn("btnActualizar", barra)
-        panel = html.split("Parámetros del presupuesto")[1].split("Resumen consolidado")[0]
+        panel = jsx.split("function Parametros(")[1].split("function Resumen(")[0]
         self.assertIn('id="btnActualizar"', panel)
 
 
@@ -3973,8 +4132,9 @@ class NominaCorreccionPersonaTests(TestCase):
         self.assertEqual(r.json()["status"], "ok", r.content)
         self.assertEqual(self.personas("medios_transporte"), [("222", "LUIS PEREZ"), ("999", "ANA BIEN")])
         self.assertTrue(CorreccionPersonaNomina.objects.filter(cedula_origen="111", cedula="999").exists())
-        html = self.client.get(reverse("presupuestoNomina")).content.decode()
-        self.assertIn("Correcciones que se aplican al cargar desde Conceptos", html)
+        correcciones = tablero_nomina(self.client)["correcciones"]
+        self.assertEqual([(c["cedula_origen"], c["cedula"]) for c in correcciones], [("111", "999")])
+        self.assertIn("Correcciones que se aplican al cargar desde Conceptos", pantalla_nomina("TableroNomina.jsx"))
 
     def test_volver_a_la_original_quita_la_correccion(self):
         self.editar_sueldo("111", cedula="999")
@@ -4115,8 +4275,8 @@ class NominaFilaEliminadaTests(TestCase):
         self.enviar([f for f in self.datos() if f["cedula"] != "10"])
         e = FilaEliminadaNomina.objects.get()
         self.assertEqual((e.tipo, e.llave, e.nombre), ("sueldos", "10", "VACANTE"))
-        html = self.client.get(reverse("presupuestoNomina")).content.decode()
-        self.assertIn("Filas eliminadas que no se vuelven a cargar", html)
+        self.assertEqual([x["id"] for x in tablero_nomina(self.client)["eliminadas"]], [e.pk])
+        self.assertIn("Filas eliminadas que no se vuelven a cargar", pantalla_nomina("TableroNomina.jsx"))
         self.client.post(reverse("presupuestoNomina"), {"action": "volver_a_cargar", "id": e.pk},
                          HTTP_X_REQUESTED_WITH="XMLHttpRequest")
         nomina_motor.recargar_bases()
@@ -4199,10 +4359,10 @@ class AuxilioTransporteBaseTests(TestCase):
         self.assertEqual(r.status_code, 400)
 
     def test_pantalla_muestra_el_campo(self):
-        html = self.client.get(reverse("nomina_tabla", args=["auxilio_transporte"])).content.decode()
-        self.assertIn('id="baseEditable"', html)
-        self.assertIn('value="200000"', html)
-        self.assertNotIn('id="baseEditable"', self.client.get(reverse("nomina_tabla", args=["prima"])).content.decode())
+        base = tabla_nomina(self.client, "auxilio_transporte")["config"]["baseEditable"]
+        self.assertEqual(base["valor"], 200000)
+        self.assertIn('id="baseEditable"', pantalla_nomina("TablaNomina.jsx"))
+        self.assertIsNone(tabla_nomina(self.client, "prima")["config"]["baseEditable"])
 
 
 class HorasExtraSeptiembreTests(TestCase):
@@ -4376,17 +4536,16 @@ class SueldosCrearEnOtrosConceptosTests(TestCase):
         self.assertEqual(self.tipos("888"), [])
 
     def test_la_pantalla_lista_los_conceptos(self):
-        html = self.client.get(reverse("nomina_tabla", args=["sueldos"])).content.decode()
-        self.assertIn('"crearEnDetalle"', html)
-        self.assertIn("Horas extra", html)
-        self.assertIn('id="dlgCrearEn"', html)
+        crear_en = tabla_nomina(self.client, "sueldos")["config"]["crearEnDetalle"]
+        self.assertIn("Horas extra", [c["etiqueta"] for c in crear_en])
+        self.assertIn('id="dlgCrearEn"', pantalla_nomina("TablaNomina.jsx"))
 
 
 class AyudaTransportePegarFilaTests(TestCase):
     def test_tiene_boton_pegar_fila(self):
         self.client.force_login(User.objects.create_user("admin"))
-        html = self.client.get(reverse("nomina_tabla", args=["ayuda_transporte"])).content.decode()
-        self.assertIn('data-rol="pegar"', html)
+        self.assertTrue(tabla_nomina(self.client, "ayuda_transporte")["config"]["conPegar"])
+        self.assertIn('data-rol="pegar"', pantalla_nomina("TablaNomina.jsx"))
 
 
 class AuxilioTransporteRepartidoPorMesTests(TestCase):
@@ -4541,9 +4700,10 @@ class CalcularSoloAuxilioEducacionTests(TestCase):
         self.anio = anio
 
     def test_boton_y_calculo(self):
-        html = self.client.get(reverse("presupuestoNomina")).content.decode()
-        self.assertIn('id="btnCalcularEducacion"', html)
-        self.assertIn(f"Usa los datos de {self.anio - 1}", html)
+        self.assertIn('id="btnCalcularEducacion"', pantalla_nomina("TableroNomina.jsx"))
+        datos = tablero_nomina(self.client)
+        self.assertEqual((datos["origen"]["anio_educacion"], datos["origen"]["educacion_cargado"]), (self.anio - 1, True))
+        self.assertEqual(datos["urls"]["calcular_educacion"], reverse("nomina_cargar", args=["auxilio_educacion"]))
         sueldo = linea_nomina(cedula="10", origen="manual", enero=1)
         sueldo.save()
         r = self.client.post(reverse("nomina_cargar", args=["auxilio_educacion"]))
@@ -4556,8 +4716,8 @@ class CalcularSoloAuxilioEducacionTests(TestCase):
 
     def test_sin_datos_del_anio_anterior_deshabilitado(self):
         ConceptosNomina.objects.filter(anio=self.anio - 1).delete()
-        html = self.client.get(reverse("presupuestoNomina")).content.decode()
-        self.assertIn("No hay datos cargados de", html)
+        self.assertFalse(tablero_nomina(self.client)["origen"]["educacion_cargado"])
+        self.assertIn("No hay datos cargados de", pantalla_nomina("TableroNomina.jsx"))
 
 
 class IpcActualYEliminadosTests(TestCase):
@@ -4583,8 +4743,8 @@ class IpcActualYEliminadosTests(TestCase):
         self.assertEqual(f.total, f.diciembre)
 
     def test_parametro_en_el_tablero(self):
-        html = self.client.get(reverse("presupuestoNomina")).content.decode()
-        self.assertIn('name="ipcActual"', html)
+        self.assertEqual(tablero_nomina(self.client)["parametros"]["ipcActual"], "5")
+        self.assertIn("{ nombre: 'ipcActual'", pantalla_nomina("TableroNomina.jsx"))
         self.client.post(reverse("presupuestoNomina"), {"ipcActual": "10", "incrementoIPC": "4"},
                          HTTP_X_REQUESTED_WITH="XMLHttpRequest")
         f = PresupuestoNomina.objects.get(tipo="auxilio_educacion", cedula="10")
@@ -4674,7 +4834,8 @@ class AuxilioAntiguedadTests(TestCase):
 
     def test_aparece_en_el_tablero(self):
         self.client.force_login(User.objects.create_user("admin"))
-        self.assertContains(self.client.get(reverse("presupuestoNomina")), "Auxilio de antigüedad")
+        etiquetas = [c["etiqueta"] for g in tablero_nomina(self.client)["grupos"] for c in g["conceptos"]]
+        self.assertIn("Auxilio de antigüedad", etiquetas)
         self.assertEqual(self.client.get(reverse("nomina_tabla", args=["auxilio_antiguedad"])).status_code, 200)
 
 
@@ -4759,9 +4920,8 @@ class FocoCargosValorInformeTests(TestCase):
         self.assertEqual(self.foco()["1"], (412500, 330000))
 
     def test_tablero_lista_los_cargos(self):
-        html = self.client.get(reverse("presupuestoNomina")).content.decode()
-        self.assertIn('id="focoCargoLista"', html)
-        self.assertIn('value="COORDINADOR"', html)
+        self.assertIn('idLista="focoCargoLista"', pantalla_nomina("TableroNomina.jsx"))
+        self.assertIn("COORDINADOR", [c["cargo"] for c in tablero_nomina(self.client)["foco_cargos"]])
 
 
 class BonificacionFocoEditarEliminarTests(TestCase):
@@ -5211,9 +5371,12 @@ class ReemplazarAnioVentasTests(TestCase):
         self.assertEqual(self.valor(202601, "AGRICOLA", "valor_neto"), 3)           # no se tocó nada
 
     def test_pantalla_muestra_selector_de_anio(self):
-        r = self.client.get(reverse("vistaImportarVentas"))
-        self.assertContains(r, 'id="resumenAnio"')
-        self.assertContains(r, f'value="{timezone.now().year}" selected')
+        # React arma el selector con los años del API (el actual queda elegido)
+        self.assertEqual(self.client.get(reverse("vistaImportarVentas")).status_code, 200)
+        anio = timezone.now().year
+        datos = self.client.get(reverse("api_comercial")).json()
+        self.assertEqual(datos["anios_reemplazo"], [anio - 1, anio, anio + 1])
+        self.assertEqual(datos["anio_actual"], anio)
 
 
 class ModoEdicionPresupuestadoTests(TestCase):
@@ -5305,12 +5468,16 @@ class ModoEdicionPresupuestadoTests(TestCase):
 
     def test_la_pagina_tiene_el_modo_edicion(self):
         self.entrar()
-        html = self.client.get(reverse("presupuestado_general")).content.decode()
-        self.assertIn('id="modoEdicionBtn"', html)
-        self.assertIn(reverse("guardar_ajuste_presupuestado"), html)
+        self.assertTrue(config_pantalla(self.client, "presupuestado-general")["puede_editar"])
+        jsx = pantalla_consolidado("PresupuestadoGeneral.jsx")
+        self.assertIn('id="modoEdicionBtn"', jsx)
+        self.assertIn("datos.puede_editar &&", jsx)
+        js = js_estatico("presupuestado_general.js")
+        self.assertIn(f"'{reverse('guardar_ajuste_presupuestado')}'", js)
+        self.assertIn("const PUEDE_EDITAR       = !!CONFIG_PANTALLA.puede_editar;", js)
         self.client.logout()
         self.entrar("NICOLAS")
-        self.assertIn('id="modoEdicionBtn"', self.client.get(reverse("presupuestado_general")).content.decode())
+        self.assertTrue(config_pantalla(self.client, "presupuestado-general")["puede_editar"])
 
 
 class RecalculoPorCambioEnEjecutadoTests(TestCase):
@@ -5630,9 +5797,10 @@ class DistribucionActivarDesactivarTests(TestCase):
         self.assertEqual(r.status_code, 400)
 
     def test_panel_tiene_el_interruptor(self):
-        html = self.client.get(reverse("nomina_tabla", args=["todos"])).content.decode()
-        self.assertIn('id="ndDesactivarTodas"', html)
-        self.assertIn(reverse("nomina_distribucion_activar"), html)
+        self.assertIn('id="ndDesactivarTodas"', pantalla_nomina("TablaNomina.jsx"))
+        config = tabla_nomina(self.client, "todos")["config"]
+        self.assertTrue(config["conDistribucion"])
+        self.assertEqual(config["urls"]["activarDistribucion"], reverse("nomina_distribucion_activar"))
 
 
 class SueldosBorrarEneroTests(TestCase):
@@ -5731,11 +5899,15 @@ class AuxilioTransporteManualTests(TestCase):
         return PresupuestoNomina.objects.get(tipo="cesantias", cedula=cedula).enero
 
     def test_pantalla_editable(self):
-        html = self.client.get(reverse("nomina_tabla", args=["auxilio_transporte"])).content.decode()
-        self.assertIn(reverse("nomina_guardar", args=["auxilio_transporte"]), html)
-        self.assertIn('data-rol="agregar"', html)
-        self.assertIn('data-rol="recalcular"', html)
-        self.assertIn('id="baseEditable"', html)                         # la base sigue editable
+        config = tabla_nomina(self.client, "auxilio_transporte")["config"]
+        self.assertEqual(config["urls"]["guardar"], reverse("nomina_guardar", args=["auxilio_transporte"]))
+        self.assertFalse(config["soloLectura"])                          # agregar y restablecer cálculo
+        self.assertIsNotNone(config["baseEditable"])                     # la base sigue editable
+        barra = pantalla_nomina("TablaNomina.jsx")
+        rama = "{config.soloAgregar && (" if config.get("derivado") else "{!config.derivado && !config.soloLectura && ("
+        barra = barra.split(rama)[1].split("</>")[0]
+        self.assertIn('data-rol="agregar"', barra)
+        self.assertIn('data-rol="recalcular"', barra)
 
     def test_editar_pasa_a_manual_se_respeta_y_llega_a_cesantias(self):
         antes = self.cesantias_enero("1")
@@ -5990,10 +6162,11 @@ class ArlElegidaPorCargoTests(TestCase):
         self.assertEqual(r.status_code, 400)
 
     def test_panel_solo_en_seguridad_social(self):
-        html = self.client.get(reverse("nomina_tabla", args=["seguridad_social"])).content.decode()
-        self.assertIn('id="panelArlCargo"', html)
-        self.assertIn(reverse("nomina_arl_cargos"), html)
-        self.assertNotIn('id="panelArlCargo"', self.client.get(reverse("nomina_tabla", args=["prima"])).content.decode())
+        self.assertIn('id="panelArlCargo"', pantalla_nomina("TablaNomina.jsx"))
+        config = tabla_nomina(self.client, "seguridad_social")["config"]
+        self.assertTrue(config["conArlCargo"])
+        self.assertEqual(config["urls"]["arlCargos"], reverse("nomina_arl_cargos"))
+        self.assertFalse(tabla_nomina(self.client, "prima")["config"]["conArlCargo"])
 
 
 class FocoDescuentoComisionanTests(TestCase):

@@ -1,7 +1,7 @@
 /* Estilos comunes (.ag-*) de las pantallas de Ajustes con tabla + diálogo editor.
    Usado por:
-   - templates/ajustes/agrupacion_cuentas.html
-   - templates/ajustes/filas_calculadas.html
+   - frontend/src/paginas/presupuesto/AgrupacionCuentas.jsx (React)
+   - frontend/src/paginas/presupuesto/FilasCalculadas.jsx (React)
 */
 
 .ag-wrap { padding: 24px; max-width: 1150px; }

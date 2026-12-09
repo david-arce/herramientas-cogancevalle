@@ -1,6 +1,7 @@
 /* =====================================================================
    presupuesto-table.css
-   Estilos únicos para todas las vistas de presupuesto_comercial.
+   Estilos únicos para todas las vistas de presupuesto comercial
+   (React: frontend/src/paginas/presupuesto/comercial/presupuestoTable.js).
    Antes cada plantilla repetía ~60 líneas de CSS casi idénticas
    (.excel-filter, .excel-filter-btn, botones, spinner, etc.). Ahora
    se define una sola vez aquí.

@@ -9,10 +9,11 @@ import json
 from django.contrib.auth.decorators import login_required
 from django.db import transaction
 from django.db.models import Max, Q
-from django.http import HttpResponseForbidden, JsonResponse
-from django.shortcuts import render
-from django.urls import reverse
+from django.http import JsonResponse
 from django.utils import timezone
+from django.views.decorators.http import require_GET
+
+from herramientas_cg.frontend import api_login_required, pantalla_spa
 
 from .filas_calculadas import PREFIJO as PREFIJO_CALCULADAS
 from .agrupacion_cuentas import PATRON_CODIGO, PATRON_CUENTA, ReglasCuentas, filas_reglas
@@ -20,7 +21,8 @@ from .models import (
     AgrupacionCuenta, ComentarioComparativo, ConsolidadoTotalBase, Cuenta5Base, Cuenta5Presupuestado, CuentasContables,
     OrdenCuenta,
 )
-from .views_presupuesto_areas import _es_aprobador
+from .decoradores import requiere_sesion
+from .views_presupuesto_areas import _es_aprobador, solo_aprobador
 
 # Cuentas clave (ventas, descuentos, costo de ventas): se reconocen aparte y
 # nunca se agrupan. Mismo listado que ALIAS_CUENTAS_CLAVE en views.py.
@@ -165,28 +167,24 @@ def _validar(datos, actual=None):
 # ---------------------------------------------------------------------------
 # Pantalla
 # ---------------------------------------------------------------------------
+@pantalla_spa
 @login_required
 def ajustes_agrupacion_cuentas(request):
-    if not _es_aprobador(request):
-        return HttpResponseForbidden("⛔ No tienes permisos para acceder a esta página.")
-    return render(request, "ajustes/agrupacion_cuentas.html", {
-        "datos": {
-            "filas": _lista(),
-            "orden_vacia": not OrdenCuenta.objects.exists(),
-            "urls": {
-                "guardar": reverse("guardar_agrupacion_cuenta"),
-                "eliminar": reverse("eliminar_agrupacion_cuenta"),
-                "vista_previa": reverse("vista_previa_agrupacion_cuenta"),
-                "orden": reverse("ajustes_orden_cuentas"),
-            },
-        },
-    })
+    """Pantalla (React). Datos: api_agrupacion_cuentas; cambios: guardar/eliminar/vista_previa."""
+    solo_aprobador(request)
+
+
+@require_GET
+@api_login_required
+def api_agrupacion_cuentas(request):
+    solo_aprobador(request)
+    return JsonResponse({"filas": _lista(), "orden_vacia": not OrdenCuenta.objects.exists()})
 
 
 # ---------------------------------------------------------------------------
 # API
 # ---------------------------------------------------------------------------
-@login_required
+@requiere_sesion
 def guardar_agrupacion_cuenta(request):
     """POST {id?, codigo, nombre, cuentas: [...], prefijos: [...]}"""
     if not _es_aprobador(request):
@@ -247,7 +245,7 @@ def guardar_agrupacion_cuenta(request):
     return _respuesta(msg, agregada_orden=agregada_orden)
 
 
-@login_required
+@requiere_sesion
 def eliminar_agrupacion_cuenta(request):
     """POST {id}. Las cuentas que sumaba vuelven a salir cada una por separado."""
     if not _es_aprobador(request):
@@ -297,7 +295,7 @@ def _cuentas_existentes(cuentas, prefijos):
     return encontradas
 
 
-@login_required
+@requiere_sesion
 def vista_previa_agrupacion_cuenta(request):
     """POST {id?, codigo, cuentas, prefijos} -> qué cuentas caerían en la fila."""
     if not _es_aprobador(request):

@@ -1,6 +1,6 @@
 /* Estilos de dashboard_presupuestos.html (antes en un <style> dentro de la plantilla).
    Usado por:
-   - templates/presupuesto_consolidado/dashboard_presupuestos.html
+   - frontend/src/paginas/presupuesto/DashboardPresupuestos.jsx (React)
 */
 
 .area-card { padding: 0; gap: 0; overflow: hidden; }

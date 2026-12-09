@@ -1,0 +1,1 @@
+import{t as e}from"./cargarScript-J9qktNYy.js";var t=`https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js`,n=()=>e(t,`XLSX`,`No se pudo cargar la librería de Excel (¿sin conexión a internet?)`);export{n as t};

@@ -15,7 +15,6 @@ from django.views.decorators.http import require_GET
 import pandas as pd
 from .models import ClienteElanco, ConfigProveedorSku, Producto
 from .views_proveedores import puede_configurar_proveedores
-from django.views.decorators.csrf import csrf_exempt
 import json
 import requests
 from django.contrib.auth.decorators import login_required
@@ -23,12 +22,21 @@ from django.contrib.auth.decorators import permission_required
 from django.core.exceptions import PermissionDenied
 from pronosticosWebApp.models import PronosticoMoviln3, PronosticoMoviln4, PronosticoMoviln5, PronosticoSes, PronosticoSed, Demanda, PronosticoFinal, TrasladoResumenSede
 from django.core.cache import cache
+from herramientas_cg.frontend import (
+    api_login_required, api_permission_required, mensajes_json, pantalla_spa,
+)
 logger = logging.getLogger(__name__)
 
-# Create your views here.
+
+# Pantalla de pronósticos (React). Los datos salen de api_contexto, /lista/, /chart/...
+@pantalla_spa
 @login_required
 @permission_required('pronosticosWebApp.view_demanda', raise_exception=True)
 def dashboard(request):
+    return None
+
+
+def _filtros_pronosticos():
     ctx = cache.get('pron_filtros')
     if ctx is None:
         filas = (Demanda.objects
@@ -41,15 +49,21 @@ def dashboard(request):
             'sedes':       list(dict.fromkeys(f[3] for f in filas)),
         }
         cache.set('pron_filtros', ctx, 60 * 30)
+    return ctx
+
+
+@require_GET
+@api_permission_required('pronosticosWebApp.view_demanda')
+def api_contexto(request):
+    """Filtros de la pantalla de pronósticos y los botones que ve el usuario."""
     # El permiso depende del usuario: se agrega fuera del contexto cacheado
-    return render(request, "pronosticosWebApp/pronosticos.html", {
-        **ctx,
+    return JsonResponse({
+        **_filtros_pronosticos(),
         'puede_clientes_elanco': puede_cargar_clientes_elanco(request.user),
         'puede_config_proveedores': puede_configurar_proveedores(request.user),
     })
 
-@csrf_exempt
-@login_required
+@api_login_required
 def send_data(request):
     if request.method == 'POST':
         data = json.loads(request.body)
@@ -65,7 +79,7 @@ def send_data(request):
     else:
         return JsonResponse({"status": "error", "message": "Método no permitido"}, status=405)
 
-@login_required
+@api_login_required
 def demanda(request):
     qs = PronosticoFinal.objects.all()
 
@@ -339,50 +353,66 @@ def leer_excel_clientes(archivo):
     return registros, resumen
 
 
-@login_required
-def clientes_elanco(request):
+def _solo_clientes_elanco(request):
     if not puede_cargar_clientes_elanco(request.user):
         raise PermissionDenied
 
+
+@pantalla_spa
+@login_required
+def clientes_elanco(request):
+    _solo_clientes_elanco(request)
+
+
+def _cargar_clientes_elanco(request):
+    """Reemplaza la lista con la del Excel. Deja el resultado en `messages`."""
+    archivo = request.FILES.get('archivo')
+    if not archivo:
+        messages.error(request, "Selecciona un archivo de Excel.")
+        return
+    if not archivo.name.lower().endswith(EXTENSIONES_EXCEL):
+        messages.error(request, "El archivo debe ser de Excel (.xlsx).")
+        return
+    if archivo.size > TAMANO_MAXIMO_EXCEL:
+        messages.error(request, "El archivo supera el tamaño máximo de 5 MB.")
+        return
+
+    try:
+        registros, resumen = leer_excel_clientes(archivo)
+    except ValueError as e:
+        messages.error(request, str(e))
+        return
+
+    # El archivo reemplaza la lista completa
+    with transaction.atomic():
+        ClienteElanco.objects.all().delete()
+        ClienteElanco.objects.bulk_create(
+            [ClienteElanco(ccnit=c, razon_social=r) for c, r in registros.items()],
+            batch_size=1000,
+        )
+    logger.info("Clientes Elanco cargados por %s: %s registros", request.user.username, len(registros))
+
+    detalle = f"Se cargaron {len(registros)} clientes."
+    if resumen['sin_ccnit']:
+        detalle += f" {resumen['sin_ccnit']} filas sin CCNIT se omitieron."
+    if resumen['duplicados']:
+        detalle += f" {resumen['duplicados']} CCNIT repetidos (se tomó la última fila)."
+    messages.success(request, detalle)
+
+
+@api_login_required
+def api_clientes_elanco(request):
+    """GET: lista de clientes. POST (multipart, campo `archivo`): reemplaza la lista."""
+    _solo_clientes_elanco(request)
     if request.method == 'POST':
-        archivo = request.FILES.get('archivo')
-        if not archivo:
-            messages.error(request, "Selecciona un archivo de Excel.")
-            return redirect('clientes_elanco')
-        if not archivo.name.lower().endswith(EXTENSIONES_EXCEL):
-            messages.error(request, "El archivo debe ser de Excel (.xlsx).")
-            return redirect('clientes_elanco')
-        if archivo.size > TAMANO_MAXIMO_EXCEL:
-            messages.error(request, "El archivo supera el tamaño máximo de 5 MB.")
-            return redirect('clientes_elanco')
-
-        try:
-            registros, resumen = leer_excel_clientes(archivo)
-        except ValueError as e:
-            messages.error(request, str(e))
-            return redirect('clientes_elanco')
-
-        # El archivo reemplaza la lista completa
-        with transaction.atomic():
-            ClienteElanco.objects.all().delete()
-            ClienteElanco.objects.bulk_create(
-                [ClienteElanco(ccnit=c, razon_social=r) for c, r in registros.items()],
-                batch_size=1000,
-            )
-        logger.info("Clientes Elanco cargados por %s: %s registros", request.user.username, len(registros))
-
-        detalle = f"Se cargaron {len(registros)} clientes."
-        if resumen['sin_ccnit']:
-            detalle += f" {resumen['sin_ccnit']} filas sin CCNIT se omitieron."
-        if resumen['duplicados']:
-            detalle += f" {resumen['duplicados']} CCNIT repetidos (se tomó la última fila)."
-        messages.success(request, detalle)
-        return redirect('clientes_elanco')
-
-    clientes = ClienteElanco.objects.all()
-    return render(request, "pronosticosWebApp/clientes_elanco.html", {
+        _cargar_clientes_elanco(request)
+    elif request.method != 'GET':
+        return JsonResponse({'status': 'error', 'msg': 'Método no permitido'}, status=405)
+    clientes = list(ClienteElanco.objects.values('ccnit', 'razon_social'))
+    return JsonResponse({
         'clientes': clientes,
-        'total': clientes.count(),
+        'total': len(clientes),
+        'mensajes': mensajes_json(request),
     })
 
 
@@ -401,8 +431,7 @@ def plantilla_clientes_elanco(request):
     return response
 
 
-@csrf_exempt
-@login_required
+@api_login_required
 def get_chart(request):
     # 1) Producto a graficar: se recibe directo en la URL (?sku=&sku_nom=&bod=&sede=&marca_nom=).
     #    No se usa la sesión: con SESSION_ENGINE=cached_db y varios workers de gunicorn,
@@ -519,7 +548,7 @@ def get_chart(request):
     }
     return JsonResponse(chart)
 
-@login_required
+@api_login_required
 def traslados_resumen_json(request):
     """
     Devuelve el reporte de traslados entre sedes ya pivoteado
@@ -598,7 +627,7 @@ def traslados_resumen_json(request):
 
     return JsonResponse({"hojas": hojas})
 
-@login_required
+@api_login_required
 def config_proveedor_sku_json(request):
     """
     Devuelve el mapeo proveedor|sku -> col_base (stock_seguridad / cantidadx3)

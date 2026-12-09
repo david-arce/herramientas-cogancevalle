@@ -1,6 +1,6 @@
 /* Estilos de cuentas_contables.html (antes en un <style> dentro de la plantilla).
    Usado por:
-   - templates/ajustes/cuentas_contables.html
+   - frontend/src/paginas/presupuesto/CuentasContables.jsx (React)
 */
 
 .cc-wrap { padding: 24px; max-width: 1000px; }

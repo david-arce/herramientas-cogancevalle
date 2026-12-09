@@ -8,16 +8,18 @@ Ver subtotales.py.
 import json
 
 from django.contrib.auth.decorators import login_required
-from django.http import HttpResponseForbidden, JsonResponse
-from django.shortcuts import render
-from django.urls import reverse
+from django.http import JsonResponse
 from django.utils import timezone
+from django.views.decorators.http import require_GET
+
+from herramientas_cg.frontend import api_login_required, pantalla_spa
 
 from .agrupacion_cuentas import cargar_reglas
 from .filas_calculadas import es_calculada
 from .models import OrdenCuenta, SubtotalCuentas
 from .subtotales import POR_CLAVE, configuracion_subtotales, limpiar_codigos, suma_cuenta, validar
-from .views_presupuesto_areas import _es_aprobador
+from .decoradores import requiere_sesion
+from .views_presupuesto_areas import _es_aprobador, solo_aprobador
 
 
 def _sin_permiso_json():
@@ -96,20 +98,18 @@ def _analizar(clave, cuentas, prefijos):
 # ---------------------------------------------------------------------------
 # Pantalla
 # ---------------------------------------------------------------------------
+@pantalla_spa
 @login_required
 def ajustes_filas_calculadas(request):
-    if not _es_aprobador(request):
-        return HttpResponseForbidden("⛔ No tienes permisos para acceder a esta página.")
-    return render(request, "ajustes/filas_calculadas.html", {
-        "datos": {
-            "filas": _para_json(configuracion_subtotales()),
-            "urls": {
-                "guardar": reverse("guardar_fila_calculada"),
-                "restaurar": reverse("restaurar_fila_calculada"),
-                "vista_previa": reverse("vista_previa_fila_calculada"),
-            },
-        },
-    })
+    """Pantalla (React). Datos: api_filas_calculadas; cambios: guardar/restaurar/vista_previa."""
+    solo_aprobador(request)
+
+
+@require_GET
+@api_login_required
+def api_filas_calculadas(request):
+    solo_aprobador(request)
+    return JsonResponse({"filas": _para_json(configuracion_subtotales())})
 
 
 # ---------------------------------------------------------------------------
@@ -130,7 +130,7 @@ def _leer(request):
     return datos, clave, None
 
 
-@login_required
+@requiere_sesion
 def guardar_fila_calculada(request):
     """POST {clave, cuentas: [...], prefijos: [...]}"""
     datos, clave, error = _leer(request)
@@ -154,7 +154,7 @@ def guardar_fila_calculada(request):
                          "filas": _para_json(configuracion_subtotales())})
 
 
-@login_required
+@requiere_sesion
 def restaurar_fila_calculada(request):
     """POST {clave}: vuelve a las cuentas por defecto."""
     _, clave, error = _leer(request)
@@ -165,7 +165,7 @@ def restaurar_fila_calculada(request):
                          "filas": _para_json(configuracion_subtotales())})
 
 
-@login_required
+@requiere_sesion
 def vista_previa_fila_calculada(request):
     """POST {clave, cuentas, prefijos} -> filas de la tabla que se sumarían."""
     datos, clave, error = _leer(request)

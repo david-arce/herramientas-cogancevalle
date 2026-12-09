@@ -1,28 +1,32 @@
 """
-URL configuration for pronosticos_web project.
+URLs del proyecto.
 
-The `urlpatterns` list routes URLs to views. For more information please see:
-    https://docs.djangoproject.com/en/5.0/topics/http/urls/
-Examples:
-Function views
-    1. Add an import:  from my_app import views
-    2. Add a URL to urlpatterns:  path('', views.home, name='home')
-Class-based views
-    1. Add an import:  from other_app.views import Home
-    2. Add a URL to urlpatterns:  path('', Home.as_view(), name='home')
-Including another URLconf
-    1. Import the include() function: from django.urls import include, path
-    2. Add a URL to urlpatterns:  path('blog/', include('blog.urls'))
+Todas las pantallas son de React (frontend/): Django sirve la SPA en las mismas URLs de
+siempre (cada vista valida sus permisos), los datos por JSON y las descargas de Excel.
+Las únicas páginas HTML de Django que quedan son las del admin (/admin/).
 """
 from django.contrib import admin
 from django.urls import path, include
-from django.conf.urls import handler403
+
+from . import api_auth, frontend
+
 urlpatterns = [
     path('admin/', admin.site.urls),
+    # API de autenticación (sesión de Django + CSRF)
+    path('api/auth/me/', api_auth.me, name='api_me'),
+    path('api/auth/login/', api_auth.iniciar_sesion, name='api_login'),
+    path('api/auth/logout/', api_auth.cerrar_sesion, name='api_logout'),
     path('', include('pronosticosWebApp.urls')),
-    path('accounts/', include('django.contrib.auth.urls')),
+    # El login de /accounts/ también es la pantalla de React (antes: registration/login.html).
+    # El resto de django.contrib.auth.urls (cambio y recuperación de contraseña) se quitó:
+    # el front no lo usa y mostraba las plantillas del admin.
+    path('accounts/login/', frontend.spa),
     path('conteo/', include('conteoApp.urls')),
+    path('api/conteo/', include('conteoApp.urls_api')),
     path('presupuesto/', include('presupuestoApp.urls')),
+    path('api/presupuesto/', include('presupuestoApp.urls_api')),
 ]
-# Manejar errores 403
-handler403 = 'conteoApp.views.error_permiso'
+# Errores 403: JSON en el API, página de error de React en las pantallas
+handler403 = 'herramientas_cg.frontend.error_403'
+handler404 = 'herramientas_cg.frontend.error_404'
+handler500 = 'herramientas_cg.frontend.error_500'

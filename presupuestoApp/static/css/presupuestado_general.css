@@ -1,0 +1,35 @@
+/* Presupuestado general: modo edición (valores manuales).
+   Antes en un <style> de templates/presupuestado/presupuestado_general.html.
+   Usado por: frontend/src/paginas/presupuesto/consolidado/PresupuestadoGeneral.jsx */
+/* ── Modo edición (valores manuales) ───────────────────────────── */
+.btn.btn-edicion.activo { background: var(--c-amber); border-color: var(--c-amber); color: #fff; }
+.btn:disabled { opacity: .55; cursor: not-allowed; }
+.aviso-edicion {
+    display: none; align-items: center; gap: .6rem; flex-wrap: wrap;
+    margin: 0 0 .5rem; padding: .45rem .75rem; border-radius: 8px;
+    background: var(--c-amber-lt); color: #78350f; border: 1px solid #fcd34d; font-size: .8rem;
+}
+.consolidado-wrap.modo-edicion .aviso-edicion { display: flex; }
+.stat-pill.stat-manuales { background: var(--c-amber-lt); color: #78350f; cursor: pointer; border: 1px solid #fcd34d; }
+.stat-pill.stat-manuales.filtrando { background: var(--c-amber); color: #fff; }
+.stat-pill.stat-manuales[hidden] { display: none; }
+table.consolidado td.celda-manual {
+    background: var(--c-amber-lt) !important; color: #78350f; font-weight: 600;
+    box-shadow: inset 3px 0 0 var(--c-amber);
+}
+table.consolidado td.celda-manual-total { box-shadow: inset 3px 0 0 var(--c-amber); }
+table.consolidado td.celda-manual-total::after { content: ' ✎'; color: var(--c-amber); font-size: .7em; }
+.consolidado-wrap.modo-edicion table.consolidado td.celda-editable { cursor: text; }
+.consolidado-wrap.modo-edicion table.consolidado td.celda-editable:hover { outline: 2px solid var(--c-indigo); outline-offset: -2px; }
+table.consolidado td.celda-editando { padding: 0 !important; outline: 2px solid var(--c-indigo); outline-offset: -2px; }
+table.consolidado td.celda-editando input {
+    width: 100%; min-width: 7.5rem; box-sizing: border-box; border: 0; padding: .35rem .4rem;
+    font: inherit; text-align: right; background: #fff; color: var(--c-text);
+}
+table.consolidado td.celda-guardando { opacity: .5; }
+.btn-restablecer {
+    border: 0; background: transparent; color: #b45309; cursor: pointer; padding: 0 .25rem 0 0;
+    font-size: .85em; line-height: 1; display: none;
+}
+.consolidado-wrap.modo-edicion td.celda-manual .btn-restablecer { display: inline; }
+#presupuestadoBody.solo-manuales tr:not(.fila-con-manual) { display: none; }

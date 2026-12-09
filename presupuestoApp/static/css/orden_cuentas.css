@@ -1,6 +1,6 @@
 /* Estilos de orden_cuentas.html (antes en un <style> dentro de la plantilla).
    Usado por:
-   - templates/ajustes/orden_cuentas.html
+   - frontend/src/paginas/presupuesto/OrdenCuentas.jsx (React)
 */
 
 .orden-wrap { padding: 1rem 1.25rem; }

@@ -9,15 +9,13 @@ from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.db.models import Count, Max, Sum
 from django.http import HttpResponse, JsonResponse
-from django.shortcuts import redirect, render
-from django.template.loader import render_to_string
-from django.core.paginator import Paginator
+from django.shortcuts import redirect
 from django.urls import reverse
-from urllib.parse import urlencode
 
 from .models import Inventario, Tarea, User, UserCity, Venta
 from . import depuracion
-from .permisos import USUARIOS_ADMIN, puede_depurar
+from .permisos import USUARIOS_ADMIN, es_admin_conteo, puede_depurar
+from herramientas_cg.frontend import api_login_required, pantalla_spa
 
 logger = logging.getLogger(__name__)
 
@@ -136,91 +134,12 @@ def _tareas_ordenadas(qs):
 # ─────────────────────────────────────────────────────────────────────────────
 # Panel de asignación
 # ─────────────────────────────────────────────────────────────────────────────
+@pantalla_spa
 @login_required
-# @permission_required('conteoApp.view_tarea', raise_exception=True)
 def asignar_tareas(request):
+    """Panel de asignación (React). Los datos y acciones van por conteoApp/api.py."""
     if request.user.username not in USUARIOS_ADMIN:
         raise PermissionDenied("No tienes permiso para acceder a esta vista.")
-
-    ciudad = _ciudad_usuario(request.user)
-
-    if request.method == 'POST':
-        if 'assign_task' in request.POST:
-            _asignar(request, ciudad)
-            return redirect('asignar_tareas')
-
-        if 'delete_task' in request.POST:
-            usuarios_sede = User.objects.filter(usercity__ciudad=ciudad)
-            Tarea.objects.filter(usuario__in=usuarios_sede, fecha_asignacion=datetime.date.today()).delete()
-            return redirect('asignar_tareas')
-
-        if 'export_excel' in request.POST:
-            return _exportar(request, solo_diferencias=False)
-
-        if 'export_excel_diferencias' in request.POST:
-            return _exportar(request, solo_diferencias=True)
-
-        # Compatibilidad: si llega una consulta por POST (p. ej. una pestaña abierta
-        # con la versión anterior), se redirige a la misma consulta por GET.
-        params = request.POST.copy()
-        params.pop('csrfmiddlewaretoken', None)
-        destino = reverse('asignar_tareas')
-        if any(a in params for a in ACCIONES_CONSULTA):
-            destino = f"{destino}?{params.urlencode()}"
-        return redirect(destino)
-
-    # ── GET ──────────────────────────────────────────────────────────────────
-    consulta = _resolver_consulta(request, ciudad)
-    if isinstance(consulta, HttpResponse):
-        return consulta
-    tareas, cant_tareas_por_usuario, mostrar_exportar_todo, tipo_bodega_actual = consulta
-
-    hoy = datetime.date.today()
-    fecha_asignar = get_fecha_asignar()
-    bodega = BODEGA_ALMACEN_POR_CIUDAD.get(ciudad, '')
-
-    # Resumen de tareas de hoy por usuario y tipo de bodega: 1 consulta en vez de 4.
-    resumen = (
-        Tarea.objects
-        .filter(fecha_asignacion=hoy, usuario__usercity__ciudad=ciudad, tipo_bodega__in=['0101', BODEGA_CONTEO_EXTRA])
-        .values('tipo_bodega', 'usuario__id', 'usuario__username', 'usuario__first_name', 'usuario__last_name')
-        .annotate(total_tareas=Count('id'))
-        .order_by('usuario__first_name', 'usuario__last_name', 'usuario__id')
-    )
-    usuarios_con_tareas_almacen = [r for r in resumen if r['tipo_bodega'] == '0101']
-    usuarios_con_tareas_bodega = [r for r in resumen if r['tipo_bodega'] == BODEGA_CONTEO_EXTRA]
-
-    # usuarios que se mostraran en el select de la vista
-    usuarios = (
-        User.objects.exclude(username="admin")
-        .filter(usercity__ciudad=ciudad, is_active=True)
-        .order_by('first_name', 'last_name')
-    )
-
-    total_tareas_hoy_almacen = _inventario_disponible(bodega, [fecha_asignar]).count() if bodega else 0
-    # La sección de Bodega 0105 solo se muestra en Tuluá: no se calcula para las demás sedes.
-    total_tareas_hoy_bodega = (
-        _inventario_disponible(BODEGA_CONTEO_EXTRA, [fecha_asignar]).count() if ciudad == 'Tulua' else 0
-    )
-
-    # formatear la fecha para mostrar en la vista
-    fecha_asignar_formateada = datetime.datetime.strptime(fecha_asignar, "%Y%m%d").strftime("%Y-%m-%d")
-
-    return render(request, 'conteoApp/asignar_tareas.html', {
-        'tareas': tareas,
-        'cant_tareas_por_usuario': cant_tareas_por_usuario,
-        'usuarios_con_tareas_almacen': usuarios_con_tareas_almacen,
-        'usuarios_con_tareas_bodega': usuarios_con_tareas_bodega,
-        'total_tareas_almacen': sum(r['total_tareas'] for r in usuarios_con_tareas_almacen),
-        'total_tareas_bodega': sum(r['total_tareas'] for r in usuarios_con_tareas_bodega),
-        'total_tareas_hoy_almacen': total_tareas_hoy_almacen,
-        'total_tareas_hoy_bodega': total_tareas_hoy_bodega,
-        'usuarios': usuarios,
-        'mostrar_exportar_todo': mostrar_exportar_todo,
-        'fecha_asignar': fecha_asignar_formateada,
-        'ciudad': ciudad,
-        'tipo_bodega_actual': tipo_bodega_actual,
-    })
 
 
 def _resolver_consulta(request, ciudad):
@@ -447,48 +366,11 @@ def _exportar(request, solo_diferencias):
 # ─────────────────────────────────────────────────────────────────────────────
 # Vista del contador
 # ─────────────────────────────────────────────────────────────────────────────
+@pantalla_spa
 @login_required
 @permission_required('conteoApp.view_tarea', raise_exception=True)
 def lista_tareas(request):
-    ciudad = _ciudad_usuario(request.user, default=None)
-    bodega = BODEGA_ALMACEN_POR_CIUDAD.get(ciudad, '')  # Obtener la bodega según la ciudad, o '' si no se encuentra
-    hoy = datetime.date.today()
-
-    def tareas_activas():
-        return (
-            Tarea.objects.filter(usuario=request.user, fecha_asignacion=hoy, activo=True)
-            .order_by('tipo_bodega', 'marca_nom', 'sku', 'id')
-        )
-
-    if request.method == 'POST':
-        es_ajax = request.headers.get('x-requested-with') == 'XMLHttpRequest'
-        if 'update_tarea' not in request.POST:
-            return redirect('lista_tareas')
-
-        # Evitar consultas si no hay bodega asignada
-        tareas = list(tareas_activas()) if bodega else []
-        resultado = _actualizar_conteo(request, tareas, hoy)
-        if resultado is not None:  # error
-            return JsonResponse(resultado) if es_ajax else redirect('lista_tareas')
-
-        if not es_ajax:
-            return redirect('lista_tareas')  # PRG: recargar no reenvía el formulario
-
-        try:
-            html = render_to_string(
-                'conteoApp/_tareas_rows.html',
-                {'tareas': tareas_activas().exclude(diferencia=0)},
-                request=request,
-            )
-            return JsonResponse({'status': 'ok', 'html': html})
-        except Exception as e:
-            logger.exception("Error al renderizar HTML: %s", e)
-            return JsonResponse({'status': 'error', 'msg': 'Error al renderizar tareas.'})
-
-    # Igual que lo que devuelve "Actualizar conteo": al recargar no reaparecen las
-    # filas ya cuadradas (diferencia 0). Las aún no contadas (diferencia vacía) sí se muestran.
-    tareas = tareas_activas().exclude(diferencia=0) if bodega else []
-    return render(request, 'conteoApp/tareas_contador.html', {'tareas': tareas})
+    """Tareas del contador (React). Datos y guardado: api.tareas_contador."""
 
 
 def _actualizar_conteo(request, tareas, hoy):
@@ -620,7 +502,7 @@ def _desactivar_completadas(usuario, hoy):
 # ─────────────────────────────────────────────────────────────────────────────
 # Otras vistas
 # ─────────────────────────────────────────────────────────────────────────────
-@login_required
+@api_login_required
 def toggle_verificado(request):
     if request.method == "POST":
         tarea_id = request.POST.get("tarea_id", "")
@@ -637,56 +519,23 @@ def toggle_verificado(request):
     return JsonResponse({"status": "error", "message": "Método no permitido"}, status=405)
 
 
-@permission_required('conteoApp.view_conteo', raise_exception=True)
+@login_required
 def conteo(request):
-    return render(request, 'conteoApp/conteo.html')
+    """/conteo/: lleva a la pantalla de conteo que le toca al usuario. Antes mostraba la
+    plantilla conteoApp/conteo.html, que nunca existió (daba error 500)."""
+    if es_admin_conteo(request.user):
+        return redirect('asignar_tareas')
+    if request.user.has_perm('conteoApp.view_tarea'):
+        return redirect('lista_tareas')
+    raise PermissionDenied("No tienes permiso para acceder a esta vista.")
 
 
-def error_permiso(request, exception):
-    return render(request, 'error.html', status=403)
-
-
+@pantalla_spa
 @login_required
 def asignar_bodega_usuarios(request):
+    """Mover usuarios entre Almacén y Bodega 0105 (React). Datos: api.bodega_usuarios."""
     if request.user.username not in USUARIOS_ADMIN:
         raise PermissionDenied("No tienes permiso para acceder a esta vista.")
-
-    ciudad = _ciudad_usuario(request.user)
-
-    if request.method == 'POST':
-        es_ajax = request.headers.get('x-requested-with') == 'XMLHttpRequest'
-        if 'mover_usuarios' in request.POST:
-            destino = request.POST.get('destino')  # '0101' o '0105'
-            user_ids = _ids_validos(request.POST.getlist('usuarios'))
-
-            if destino not in ('0101', BODEGA_CONTEO_EXTRA):
-                if es_ajax:
-                    return JsonResponse({'status': 'error', 'msg': 'Destino inválido.'}, status=400)
-                messages.error(request, "Destino inválido.")
-                return redirect('asignar_bodega_usuarios')
-
-            actualizados = UserCity.objects.filter(
-                user__id__in=user_ids,
-                ciudad=ciudad
-            ).update(bodega_asignada=destino)
-
-            if es_ajax:
-                return JsonResponse({'status': 'ok', 'actualizados': actualizados})
-        return redirect('asignar_bodega_usuarios')
-
-    usuarios_almacen = UserCity.objects.filter(
-        ciudad=ciudad, bodega_asignada='0101', user__is_active=True
-    ).exclude(user__username="admin").select_related('user').order_by('user__first_name', 'user__last_name')
-
-    usuarios_bodega = UserCity.objects.filter(
-        ciudad=ciudad, bodega_asignada=BODEGA_CONTEO_EXTRA, user__is_active=True
-    ).exclude(user__username="admin").select_related('user').order_by('user__first_name', 'user__last_name')
-
-    return render(request, 'conteoApp/asignar_bodega_usuarios.html', {
-        'usuarios_almacen': usuarios_almacen,
-        'usuarios_bodega': usuarios_bodega,
-        'ciudad': ciudad,
-    })
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -695,54 +544,12 @@ def asignar_bodega_usuarios(request):
 TEXTO_CONFIRMACION = "ELIMINAR"
 
 
+@pantalla_spa
 @login_required
 def depurar_conteos(request):
+    """Depurar conteos (React). Datos y borrado: api.depurar_conteos."""
     if not puede_depurar(request.user):
         raise PermissionDenied("No tienes permiso para acceder a esta vista.")
-
-    if request.method == 'POST':
-        meses = depuracion.parse_meses(request.POST.getlist('meses'))
-        if not meses:
-            messages.error(request, "Selecciona al menos un mes válido.")
-            return redirect('depurar_conteos')
-        if request.POST.get('confirmacion', '').strip().upper() != TEXTO_CONFIRMACION:
-            messages.error(request, f'Para eliminar escribe "{TEXTO_CONFIRMACION}" en el campo de confirmación.')
-            consulta = '&'.join(f"meses={m.strftime('%Y-%m')}" for m in meses)
-            return redirect(f"{reverse('depurar_conteos')}?revisar=1&{consulta}")
-        try:
-            resultado = depuracion.ejecutar(meses)
-        except Exception as e:
-            logger.exception("Error al depurar conteos: %s", e)
-            messages.error(request, "No se pudo eliminar. No se borró nada.")
-            return redirect('depurar_conteos')
-        nombres = ', '.join(depuracion.nombre_mes(m) for m in meses)
-        logger.warning("Depuración de conteos por %s: meses=%s tareas=%s",
-                       request.user.username, nombres, resultado['tareas'])
-        miles = lambda n: f"{n:,}".replace(',', '.')
-        messages.success(
-            request,
-            f"Se eliminaron {miles(resultado['tareas'])} tareas ({nombres}).",
-        )
-        return redirect('depurar_conteos')
-
-    rango, meses = depuracion.resumen_general()
-    plan = None
-    if 'revisar' in request.GET:
-        seleccion = depuracion.parse_meses(request.GET.getlist('meses'))
-        if not seleccion:
-            messages.error(request, "Selecciona al menos un mes para revisar.")
-            return redirect('depurar_conteos')
-        plan = depuracion.planificar(seleccion)
-        plan['nombres'] = [depuracion.nombre_mes(m) for m in seleccion]
-        plan['claves'] = [m.strftime('%Y-%m') for m in seleccion]
-
-    return render(request, 'conteoApp/depurar_conteos.html', {
-        'rango': rango,
-        'meses': meses,
-        'plan': plan,
-        'seleccionados': request.GET.getlist('meses'),
-        'texto_confirmacion': TEXTO_CONFIRMACION,
-    })
 
 
 MAX_CORTES_MANUALES = 500  # más que esto se pide usar "Seleccionar todos" + filtros
@@ -758,74 +565,9 @@ def _seleccion_inventario(datos):
     }
 
 
-def _url_inventario(bod=None, hasta=None, **extra):
-    params = {k: v for k, v in {'bod': bod, 'hasta': hasta.isoformat() if hasta else None, **extra}.items() if v}
-    url = reverse('depurar_inventario')
-    return f"{url}?{urlencode(params, doseq=True)}" if params else url
-
-
+@pantalla_spa
 @login_required
 def depurar_inventario(request):
-    """Inventario por corte y bodega; permite borrar cortes antiguos (las tareas no se tocan)."""
+    """Depurar inventario (React). Datos y borrado: api.depurar_inventario."""
     if not puede_depurar(request.user):
         raise PermissionDenied("No tienes permiso para acceder a esta vista.")
-
-    if request.method == 'POST':
-        sel = _seleccion_inventario(request.POST)
-        volver = _url_inventario(sel['bod'], sel['hasta'])
-        if request.POST.get('confirmacion', '').strip().upper() != TEXTO_CONFIRMACION:
-            messages.error(request, f'Para eliminar escribe "{TEXTO_CONFIRMACION}" en el campo de confirmación.')
-            return redirect(volver)
-        try:
-            resultado = depuracion.ejecutar_inventario(sel)
-        except Exception as e:
-            logger.exception("Error al depurar inventario: %s", e)
-            messages.error(request, "No se pudo eliminar. No se borró nada.")
-            return redirect(volver)
-        if not resultado['n_grupos']:
-            messages.error(request, "Selecciona al menos un corte válido (el corte más reciente no se puede eliminar).")
-            return redirect(volver)
-        logger.warning("Depuración de inventario por %s: todos=%s bod=%s hasta=%s cortes=%s filas=%s",
-                       request.user.username, sel['todos'], sel['bod'], sel['hasta'],
-                       resultado['n_grupos'], resultado['inventario'])
-        messages.success(request, f"Se eliminaron {resultado['inventario']:,} filas de inventario.".replace(',', '.'))
-        return redirect(volver)
-
-    sel = _seleccion_inventario(request.GET)
-    total, grupos = depuracion.resumen_inventario(sel['bod'], sel['hasta'])
-    contexto = {
-        'total': total,
-        'grupos': grupos,
-        'bodegas': depuracion.bodegas_inventario(),
-        'bod_filtro': sel['bod'] or '',
-        'hasta_filtro': sel['hasta'].isoformat() if sel['hasta'] else '',
-        'texto_confirmacion': TEXTO_CONFIRMACION,
-        'seleccionados': sel['claves'],
-        'max_manual': MAX_CORTES_MANUALES,
-    }
-
-    # Revisión previa al borrado
-    if 'revisar' in request.GET:
-        plan = depuracion.planificar_inventario(sel)
-        if not plan['n_grupos']:
-            messages.error(request, "Selecciona al menos un corte válido (el corte más reciente no se puede eliminar).")
-            return redirect(_url_inventario(sel['bod'], sel['hasta']))
-        plan['todos'] = sel['todos']
-        plan['claves'] = [] if sel['todos'] else sel['claves']
-        contexto['plan'] = plan
-
-    # Detalle de filas de un corte/bodega
-    ver = request.GET.get('ver')
-    grupo = depuracion.parse_grupo(ver) if ver else None
-    if grupo:
-        pagina = Paginator(depuracion.filas_grupo(*grupo), 100).get_page(request.GET.get('page'))
-        params = request.GET.copy()
-        params.pop('page', None)
-        contexto.update({
-            'detalle': {'bod': grupo[0], 'corte': grupo[1], 'clave': ver},
-            'pagina': pagina,
-            'params_detalle': params.urlencode(),
-            'base_detalle': _url_inventario(sel['bod'], sel['hasta']),
-        })
-
-    return render(request, 'conteoApp/depurar_inventario.html', contexto)

@@ -6,24 +6,35 @@ guardar_temp, subir, borrar, cargar... × 18 conceptos) y 36 templates.
 Ahora: 8 vistas que reciben el concepto en la URL y un solo template.
 
 Toda la lógica de cálculo está en nomina_motor.py.
+
+Las pantallas (tablero y tabla de cada concepto) son de React: sus URLs sirven la SPA
+y los datos salen de api_tablero_nomina / api_tabla_nomina. Las acciones siguen en
+las mismas URLs de siempre. Todo exige el presupuesto de Nómina (requiere_nomina).
 """
 import dataclasses
 import datetime as dt
 import json
 
+from functools import wraps
+
 import pandas as pd
-from django.contrib.auth.decorators import login_required
+from django.contrib.auth.views import redirect_to_login
+from django.core.exceptions import PermissionDenied
 from django.db import DatabaseError
-from django.http import Http404, HttpResponse, HttpResponseForbidden, JsonResponse
-from django.shortcuts import render
+from django.http import Http404, HttpResponse, JsonResponse
 from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST
 
+from herramientas_cg.frontend import es_api, pantalla_spa
+
 from . import nomina_conceptos as origen
 from . import nomina_motor as nomina
 from .models import ParametrosPresupuestos
+from .decoradores import espera_json
 from .models_nomina import ConceptosNomina
+from .views_asignaciones import puede_entrar
+from .views_presupuesto_areas import APROBADORES
 
 TODOS = 'todos'   # slug de la vista consolidada (todos los conceptos juntos)
 
@@ -126,6 +137,46 @@ def _error(mensaje, codigo=400):
     return JsonResponse({'status': 'error', 'msg': mensaje}, status=codigo)
 
 
+SIN_PERMISO = '⛔ No tienes permisos para acceder a esta página.'
+
+
+def puede_nomina(usuario, con_aprobador=False):
+    """Quién entra a nómina: "admin" + los usuarios con Nómina asignada (Ajustes → Asignación
+    de presupuestos). `con_aprobador`: también el aprobador (las descargas de su barra lateral)."""
+    return puede_entrar(usuario, 'nomina') or (con_aprobador and usuario.username in APROBADORES)
+
+
+def requiere_nomina(vista=None, *, con_aprobador=False):
+    """Toda vista de nómina (página, datos o acción) pasa por aquí.
+    Sin sesión: login (o 401 en JSON). Sin permiso: 403 en JSON para el API y las peticiones
+    de la pantalla; la página de error de React (con el motivo) para lo que se abre en el navegador."""
+    def decorador(funcion):
+        @wraps(funcion)
+        def envuelta(request, *args, **kwargs):
+            json_ = es_api(request) or espera_json(request)
+            if not request.user.is_authenticated:
+                if json_:
+                    return JsonResponse({'status': 'error', 'success': False,
+                                         'msg': 'Tu sesión terminó: vuelve a iniciar sesión.'}, status=401)
+                return redirect_to_login(request.get_full_path())
+            if not puede_nomina(request.user, con_aprobador):
+                if json_:
+                    return JsonResponse({'status': 'error', 'success': False, 'msg': SIN_PERMISO}, status=403)
+                raise PermissionDenied(SIN_PERMISO)
+            return funcion(request, *args, **kwargs)
+        return envuelta
+    return decorador(vista) if vista else decorador
+
+
+def _fecha_hora(valor):
+    """'dd/mm/aaaa HH:MM' en la hora local (como el filtro |date de las plantillas)."""
+    return timezone.localtime(valor).strftime('%d/%m/%Y %H:%M') if valor else ''
+
+
+def _fecha(valor):
+    return valor.strftime('%d/%m/%Y') if valor else ''
+
+
 def _pesos(valor):
     """12345678 -> '12.345.678'"""
     return f'{int(round(valor or 0)):,}'.replace(',', '.')
@@ -166,146 +217,161 @@ def _urls(tipo, derivado=False, permite_manual=False):
 #  Tablero y parámetros
 # ══════════════════════════════════════════════════════════════════════
 
-@login_required
 def presupuestoNomina(request):
-    # Quién entra: "admin" + los usuarios con Nómina asignada (Ajustes → Asignación de presupuestos).
-    from .views_asignaciones import puede_entrar
-    if not puede_entrar(request.user, "nomina"):
-        return HttpResponseForbidden("⛔ No tienes permisos para acceder a esta página.")
+    """GET: el tablero (React). POST: sus acciones (parámetros, foco, confirmar listo…)."""
+    if request.method == 'POST':
+        return _acciones_tablero(request)
+    return _pantalla_tablero(request)
+
+
+@pantalla_spa
+@requiere_nomina
+def _pantalla_tablero(request):
+    """Solo valida el permiso; los datos los da api_tablero_nomina."""
+
+
+@requiere_nomina
+def _acciones_tablero(request):
     params, _ = ParametrosPresupuestos.objects.get_or_create(id=1)
+    accion = request.POST.get('action')
 
-    if request.method == 'POST' and request.headers.get('x-requested-with') == 'XMLHttpRequest':
-        accion = request.POST.get('action')
+    if accion == 'foco_sin_comision':
+        n = nomina.guardar_foco_sin_comision(request.POST.getlist('cedulas'),
+                                             request.user.get_username())
+        return JsonResponse({'status': 'ok', 'msg': f'{n} persona(s) se calculan como sin comisión '
+                                                    '· bonificación foco recalculada ✅'})
 
-        if accion == 'foco_sin_comision':
-            n = nomina.guardar_foco_sin_comision(request.POST.getlist('cedulas'),
-                                                 request.user.get_username())
-            return JsonResponse({'status': 'ok', 'msg': f'{n} persona(s) se calculan como sin comisión '
-                                                        '· bonificación foco recalculada ✅'})
+    if accion == 'foco_cargos_informe':
+        n = nomina.guardar_foco_cargos_informe(request.POST.getlist('cargos'), request.user.get_username())
+        return JsonResponse({'status': 'ok', 'msg': f'{n} cargo(s) toman el valor del informe + IPC '
+                                                    '· bonificación foco recalculada ✅'})
 
-        if accion == 'foco_cargos_informe':
-            n = nomina.guardar_foco_cargos_informe(request.POST.getlist('cargos'), request.user.get_username())
-            return JsonResponse({'status': 'ok', 'msg': f'{n} cargo(s) toman el valor del informe + IPC '
-                                                        '· bonificación foco recalculada ✅'})
+    if accion == 'confirmar_listo':
+        # Confirmar (o quitar la confirmación de) que el presupuesto está listo.
+        # Sin confirmar, el dashboard no deja subirlo a Cuenta 5 presupuestado.
+        config = origen.ConfiguracionNomina.actual()
+        config.listo = request.POST.get('listo') == '1'
+        config.listo_por = request.user.get_username() if config.listo else ''
+        config.listo_en = timezone.now() if config.listo else None
+        config.save(update_fields=['listo', 'listo_por', 'listo_en'])
+        msg = ('Presupuesto de nómina confirmado como listo ✅' if config.listo
+               else 'Se quitó la confirmación: el presupuesto de nómina queda en edición')
+        return JsonResponse({'status': 'ok', 'msg': msg, 'listo': config.listo})
 
-        if accion == 'confirmar_listo':
-            # Confirmar (o quitar la confirmación de) que el presupuesto está listo.
-            # Sin confirmar, el dashboard no deja subirlo a Cuenta 5 presupuestado.
-            config = origen.ConfiguracionNomina.actual()
-            config.listo = request.POST.get('listo') == '1'
-            config.listo_por = request.user.get_username() if config.listo else ''
-            config.listo_en = timezone.now() if config.listo else None
-            config.save(update_fields=['listo', 'listo_por', 'listo_en'])
-            msg = ('Presupuesto de nómina confirmado como listo ✅' if config.listo
-                   else 'Se quitó la confirmación: el presupuesto de nómina queda en edición')
-            return JsonResponse({'status': 'ok', 'msg': msg, 'listo': config.listo})
+    if accion == 'corregir_persona':
+        # Cambiar cédula y/o nombre de una persona en TODOS los conceptos
+        try:
+            n = nomina.corregir_persona(request.POST.get('cedula_actual'), request.POST.get('cedula_nueva'),
+                                        request.POST.get('nombre_nuevo'), request.user.get_username())
+        except ValueError as exc:
+            return JsonResponse({'status': 'error', 'msg': str(exc)})
+        if not n:
+            return JsonResponse({'status': 'error',
+                                 'msg': 'No hay filas con esa cédula en el presupuesto de nómina'})
+        return JsonResponse({'status': 'ok', 'msg': f'{n} filas actualizadas en todos los conceptos '
+                                                    '· prestaciones y seguridad social recalculadas ✅'})
 
-        if accion == 'corregir_persona':
-            # Cambiar cédula y/o nombre de una persona en TODOS los conceptos
-            try:
-                n = nomina.corregir_persona(request.POST.get('cedula_actual'), request.POST.get('cedula_nueva'),
-                                            request.POST.get('nombre_nuevo'), request.user.get_username())
-            except ValueError as exc:
-                return JsonResponse({'status': 'error', 'msg': str(exc)})
-            if not n:
+    if accion == 'volver_a_cargar':
+        nomina.quitar_eliminada(request.POST.get('id'))
+        return JsonResponse({'status': 'ok', 'msg': 'La fila volverá en la próxima carga desde Conceptos'})
+
+    if accion == 'quitar_correccion':
+        nomina.quitar_correccion(request.POST.get('cedula_origen'))
+        return JsonResponse({'status': 'ok', 'msg': 'La corrección ya no se aplicará en las próximas cargas'})
+
+    altas = {'insertar_concepto': ('nombrecar', 'cargo'), 'insertar_nomcosto': ('nomcosto', 'costo')}
+    if accion in altas:
+        campo, etiqueta = altas[accion]
+        valor = ' '.join(request.POST.get(campo, '').upper().split())
+        if not valor:
+            return JsonResponse({'status': 'error', 'msg': f'Debe ingresar un nombre de {etiqueta}'})
+        extra, msg = {}, f"'{valor}' agregado correctamente ✅"
+        if campo == 'nomcosto':
+            # cada NOMCOSTO corresponde a una cuenta
+            cuenta = request.POST.get('cuenta', '').strip()
+            actual = nomina.cuenta_para(nomina.mapa_cuentas(origen.anio_base()), valor)
+            if actual and cuenta and cuenta != actual:
                 return JsonResponse({'status': 'error',
-                                     'msg': 'No hay filas con esa cédula en el presupuesto de nómina'})
-            return JsonResponse({'status': 'ok', 'msg': f'{n} filas actualizadas en todos los conceptos '
-                                                        '· prestaciones y seguridad social recalculadas ✅'})
+                                     'msg': f"'{valor}' ya existe con la cuenta {actual}"})
+            if actual and not cuenta:
+                return JsonResponse({'status': 'error',
+                                     'msg': f"'{valor}' ya existe (cuenta {actual})"})
+            if not cuenta:
+                return JsonResponse({'status': 'error', 'msg': 'Indique la cuenta del NOMCOSTO'})
+            extra['cuenta'] = cuenta
+            msg = f"'{valor}' agregado con la cuenta {cuenta} ✅"
+        # fila vacía solo para que el nombre aparezca en los desplegables
+        ConceptosNomina.objects.create(anio=origen.anio_base(), archivo='(alta manual)',
+                                       cargado_por=request.user.get_username(),
+                                       **{campo: valor}, **extra)
+        if campo == 'nomcosto':
+            n = nomina.asignar_cuentas()
+            if n:
+                msg += f' · {n} filas de nómina con esa área recibieron la cuenta'
+        return JsonResponse({'status': 'ok', 'msg': msg, 'texto': f"{valor} · {extra['cuenta']}"
+                             if extra else valor})
 
-        if accion == 'volver_a_cargar':
-            nomina.quitar_eliminada(request.POST.get('id'))
-            return JsonResponse({'status': 'ok', 'msg': 'La fila volverá en la próxima carga desde Conceptos'})
+    valores, errores = _parametros_del_formulario(request.POST)
+    if errores:
+        return _error('No se guardó nada · ' + ' · '.join(errores))
+    antes = nomina.Parametros.cargar()
 
-        if accion == 'quitar_correccion':
-            nomina.quitar_correccion(request.POST.get('cedula_origen'))
-            return JsonResponse({'status': 'ok', 'msg': 'La corrección ya no se aplicará en las próximas cargas'})
+    if accion == 'previa_ajuste':
+        # Ventana previa al guardar: filas manuales que el cambio de porcentaje ajustaría
+        despues = dataclasses.replace(antes, **{campo: valor or 0 for campo, valor in valores.items()})
+        grupos = nomina.filas_a_ajustar(antes, despues)
+        for g in grupos:
+            g['pct_antes_fmt'] = valor_parametro(g['pct_antes'])
+            g['pct_despues_fmt'] = valor_parametro(g['pct_despues'])
+        return JsonResponse({'status': 'ok', 'grupos': [g for g in grupos if g['filas']]})
 
-        altas = {'insertar_concepto': ('nombrecar', 'cargo'), 'insertar_nomcosto': ('nomcosto', 'costo')}
-        if accion in altas:
-            campo, etiqueta = altas[accion]
-            valor = ' '.join(request.POST.get(campo, '').upper().split())
-            if not valor:
-                return JsonResponse({'status': 'error', 'msg': f'Debe ingresar un nombre de {etiqueta}'})
-            extra, msg = {}, f"'{valor}' agregado correctamente ✅"
-            if campo == 'nomcosto':
-                # cada NOMCOSTO corresponde a una cuenta
-                cuenta = request.POST.get('cuenta', '').strip()
-                actual = nomina.cuenta_para(nomina.mapa_cuentas(origen.anio_base()), valor)
-                if actual and cuenta and cuenta != actual:
-                    return JsonResponse({'status': 'error',
-                                         'msg': f"'{valor}' ya existe con la cuenta {actual}"})
-                if actual and not cuenta:
-                    return JsonResponse({'status': 'error',
-                                         'msg': f"'{valor}' ya existe (cuenta {actual})"})
-                if not cuenta:
-                    return JsonResponse({'status': 'error', 'msg': 'Indique la cuenta del NOMCOSTO'})
-                extra['cuenta'] = cuenta
-                msg = f"'{valor}' agregado con la cuenta {cuenta} ✅"
-            # fila vacía solo para que el nombre aparezca en los desplegables
-            ConceptosNomina.objects.create(anio=origen.anio_base(), archivo='(alta manual)',
-                                           cargado_por=request.user.get_username(),
-                                           **{campo: valor}, **extra)
-            if campo == 'nomcosto':
-                n = nomina.asignar_cuentas()
-                if n:
-                    msg += f' · {n} filas de nómina con esa área recibieron la cuenta'
-            return JsonResponse({'status': 'ok', 'msg': msg, 'texto': f"{valor} · {extra['cuenta']}"
-                                 if extra else valor})
+    # Filas manuales que el usuario dejó sin ajustar en la ventana (None: no se mostró)
+    no_ajustar = None
+    if request.POST.get('ajuste_elegido') == '1':
+        no_ajustar = [int(i) for i in request.POST.getlist('no_ajustar') if str(i).isdigit()]
+    cambiados = [campo for campo, valor in valores.items() if getattr(params, campo) != valor]
+    with nomina.bloqueo():
+        # copia de la nómina y de los parámetros de antes, para poder revertir
+        nomina.crear_respaldo('Guardar parámetros', request.user.get_username())
+        for campo, valor in valores.items():
+            setattr(params, campo, valor)
+        params.save()
+        # Cambiar un parámetro afecta a todo: se recalcula el presupuesto completo
+        # (y las filas manuales de comisiones siguen al nuevo incremento).
+        ajustadas = nomina.recalcular_por_parametros(antes, no_ajustar)
+    msg = 'Parámetros guardados y presupuesto recalculado ✅'
+    for a in ajustadas:
+        if a['filas']:
+            msg += (f" · {a['etiqueta']}: {a['filas']} fila(s) manuales ajustadas de "
+                    f"{valor_parametro(a['pct_antes'])} % a {valor_parametro(a['pct_despues'])} % "
+                    f"(${_pesos(a['antes'])} → ${_pesos(a['despues'])})")
+        if a['excluidas']:
+            msg += f" · {a['excluidas']} fila(s) manuales de {a['etiqueta'].lower()} conservan su valor"
 
-        valores, errores = _parametros_del_formulario(request.POST)
-        if errores:
-            return _error('No se guardó nada · ' + ' · '.join(errores))
-        antes = nomina.Parametros.cargar()
+    # Las filas MANUALES conservan su valor: se avisa cuánto no tomó el porcentaje nuevo
+    avisos = [f"{m['etiqueta']}: {m['filas']} fila(s) manuales por ${_pesos(m['total_manual'])} "
+              f"de ${_pesos(m['total'])} conservan su valor y no toman el {m['parametro'].lower()}"
+              for m in nomina.manuales_que_no_toman(cambiados)]
+    if avisos:
+        msg += ' · ⚠️ ' + ' · '.join(avisos)
+    return JsonResponse({'status': 'ok', 'msg': msg, 'manuales': len(avisos)})
 
-        if accion == 'previa_ajuste':
-            # Ventana previa al guardar: filas manuales que el cambio de porcentaje ajustaría
-            despues = dataclasses.replace(antes, **{campo: valor or 0 for campo, valor in valores.items()})
-            grupos = nomina.filas_a_ajustar(antes, despues)
-            for g in grupos:
-                g['pct_antes_fmt'] = valor_parametro(g['pct_antes'])
-                g['pct_despues_fmt'] = valor_parametro(g['pct_despues'])
-            return JsonResponse({'status': 'ok', 'grupos': [g for g in grupos if g['filas']]})
 
-        # Filas manuales que el usuario dejó sin ajustar en la ventana (None: no se mostró)
-        no_ajustar = None
-        if request.POST.get('ajuste_elegido') == '1':
-            no_ajustar = [int(i) for i in request.POST.getlist('no_ajustar') if str(i).isdigit()]
-        cambiados = [campo for campo, valor in valores.items() if getattr(params, campo) != valor]
-        with nomina.bloqueo():
-            # copia de la nómina y de los parámetros de antes, para poder revertir
-            nomina.crear_respaldo('Guardar parámetros', request.user.get_username())
-            for campo, valor in valores.items():
-                setattr(params, campo, valor)
-            params.save()
-            # Cambiar un parámetro afecta a todo: se recalcula el presupuesto completo
-            # (y las filas manuales de comisiones siguen al nuevo incremento).
-            ajustadas = nomina.recalcular_por_parametros(antes, no_ajustar)
-        msg = 'Parámetros guardados y presupuesto recalculado ✅'
-        for a in ajustadas:
-            if a['filas']:
-                msg += (f" · {a['etiqueta']}: {a['filas']} fila(s) manuales ajustadas de "
-                        f"{valor_parametro(a['pct_antes'])} % a {valor_parametro(a['pct_despues'])} % "
-                        f"(${_pesos(a['antes'])} → ${_pesos(a['despues'])})")
-            if a['excluidas']:
-                msg += f" · {a['excluidas']} fila(s) manuales de {a['etiqueta'].lower()} conservan su valor"
 
-        # Las filas MANUALES conservan su valor: se avisa cuánto no tomó el porcentaje nuevo
-        avisos = [f"{m['etiqueta']}: {m['filas']} fila(s) manuales por ${_pesos(m['total_manual'])} "
-                  f"de ${_pesos(m['total'])} conservan su valor y no toman el {m['parametro'].lower()}"
-                  for m in nomina.manuales_que_no_toman(cambiados)]
-        if avisos:
-            msg += ' · ⚠️ ' + ' · '.join(avisos)
-        return JsonResponse({'status': 'ok', 'msg': msg, 'manuales': len(avisos)})
-
+def _datos_tablero(request):
+    """Todo lo que muestra el tablero, listo para JSON (fechas ya como texto)."""
+    params, _ = ParametrosPresupuestos.objects.get_or_create(id=1)
     listas = _listas()
     cuentas = nomina.mapa_cuentas(origen.anio_base())
     resumen = nomina.resumen()
-    for fila in resumen:
-        fila['total_fmt'] = _pesos(fila['total'])
-        fila['total_manual_fmt'] = _pesos(fila['total_manual'])
     grupos = [
-        {'nombre': grupo, 'conceptos': [r for r in resumen if r['grupo'] == grupo]}
+        {'nombre': grupo, 'conceptos': [
+            {'slug': r['slug'], 'etiqueta': r['etiqueta'], 'derivado': r['derivado'],
+             'filas': r['filas'], 'manuales': r['manuales'], 'total': r['total'],
+             'total_fmt': _pesos(r['total']), 'total_manual_fmt': _pesos(r['total_manual']),
+             'depende': r['depende'], 'afecta': r['afecta'],
+             'url': reverse('nomina_tabla', args=[r['slug']])}
+            for r in resumen if r['grupo'] == grupo]}
         for grupo in nomina.GRUPOS
     ]
     marcados = set(nomina.FocoSinComision.objects.values_list('cedula', flat=True))
@@ -316,43 +382,73 @@ def presupuestoNomina(request):
               if getattr(params, campo, None) and not bajo <= getattr(params, campo) <= alto]
     config = origen.ConfiguracionNomina.actual()
     anio_base = origen.anio_base()
-    return render(request, 'presupuesto_nomina/dashboard_nomina.html', {
-        'parametros': params,
-        'respaldo': nomina.ultimo_respaldo(),          # "Revertir último recálculo"
+    respaldo = nomina.ultimo_respaldo()            # "Revertir último recálculo"
+    meses_reales = origen.meses_reales(anio_base)
+    return {
+        'usuario': {'nombre': request.user.get_full_name() or request.user.get_username()},
         # texto de cada campo (coma decimal, sin separador de miles ni formato regional)
-        'valores_parametros': {campo: valor_parametro(getattr(params, campo))
-                               for campo in CAMPOS_PARAMETROS.values()},
+        'parametros': {variable: valor_parametro(getattr(params, campo))
+                       for variable, campo in CAMPOS_PARAMETROS.items()},
         'avisos_parametros': avisos,
+        'respaldo': ({'motivo': respaldo.motivo, 'fecha': _fecha_hora(respaldo.creado),
+                      'usuario': respaldo.usuario} if respaldo else None),
         'foco_personas': foco,
-        'correcciones': nomina.listar_correcciones(),
-        'eliminadas': nomina.listar_eliminadas(),
         'foco_marcados': len(marcados),
         'foco_cargos': _cargos_foco(),
         'foco_cargos_marcados': nomina.FocoCargoInforme.objects.count(),
         'codigo_foco': nomina.CODIGO_FOCO,
+        'correcciones': [{**c, 'actualizado': _fecha_hora(c['actualizado'])}
+                         for c in nomina.listar_correcciones()],
+        'eliminadas': [{'id': e['id'], 'etiqueta': e['etiqueta'], 'nombre': e['nombre'], 'llave': e['llave'],
+                        'eliminado': _fecha_hora(e['eliminado']), 'eliminado_por': e['eliminado_por']}
+                       for e in nomina.listar_eliminadas()],
         'origen': {
-            'anios': origen.resumen_anios(),
+            'anios': [{'anio': a['anio'], 'filas': a['filas'], 'personas': a['personas'],
+                       'meses': a['meses'], 'hasta': a['hasta'], 'sin_cuenta': a['sin_cuenta'],
+                       'nomcostos': a['nomcostos'], 'con_ingreso': a['con_ingreso'],
+                       'corte': _fecha(a['corte']), 'usos': a['usos'], 'cargado': _fecha_hora(a['cargado']),
+                       'url_exportar': reverse('nomina_origen_exportar', args=[a['anio']])}
+                      for a in origen.resumen_anios()],
             'anio_base': anio_base,
             'anio_educacion': anio_base - 1,
             'educacion_cargado': (anio_base - 1) in origen.anios_cargados(),
-            'meses_reales': origen.meses_reales(anio_base),
-            'mes_reales_nombre': (nomina.MESES[origen.meses_reales(anio_base) - 1].capitalize()
-                                  if origen.meses_reales(anio_base) else '—'),
+            'meses_reales': meses_reales,
+            'mes_reales_nombre': nomina.MESES[meses_reales - 1].capitalize() if meses_reales else '—',
             'config_anio': config.anio_base,
             'config_meses': config.meses_reales,
             'anio_sugerido': dt.date.today().year,
-            'meses': [(i, m.capitalize()) for i, m in enumerate(nomina.MESES, start=1)],
+            'meses': [[i, m.capitalize()] for i, m in enumerate(nomina.MESES, start=1)],
         },
         'nombres_cargos': listas['cargos'],
-        'nombres_costos': [(area, nomina.cuenta_para(cuentas, area)) for area in listas['areas']],
+        'nombres_costos': [[area, nomina.cuenta_para(cuentas, area)] for area in listas['areas']],
         'grupos': grupos,
         'total_general': _pesos(sum(r['total'] for r in resumen)),
         'confirmacion': {
             'listo': config.listo,
             'por': config.listo_por,
-            'en': timezone.localtime(config.listo_en) if config.listo_en else None,
+            'en': _fecha_hora(config.listo_en),
         },
-    })
+        'urls': {
+            'acciones': reverse('presupuestoNomina'),
+            'consolidado': reverse('nomina_tabla', args=[TODOS]),
+            'exportar': reverse('exportar_excel'),
+            'exportar_vertical': reverse('exportar_nomina_vertical'),
+            'recargar_bases': reverse('nomina_recargar_bases'),
+            'recalcular': reverse('nomina_recalcular_todo'),
+            'revertir': reverse('nomina_revertir_recalculo'),
+            'origen_subir': reverse('nomina_origen_subir'),
+            'origen_config': reverse('nomina_origen_config'),
+            'origen_borrar': reverse('nomina_origen_borrar'),
+            'origen_plantilla': reverse('nomina_origen_plantilla'),
+            'calcular_educacion': reverse('nomina_cargar', args=['auxilio_educacion']),
+        },
+    }
+
+
+@require_GET
+@requiere_nomina
+def api_tablero_nomina(request):
+    return JsonResponse(_datos_tablero(request))
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -379,7 +475,7 @@ def _entero_o_none(valor):
         return None
 
 
-@login_required
+@requiere_nomina
 @require_POST
 def nomina_origen_subir(request):
     archivo = request.FILES.get('archivo')
@@ -436,7 +532,7 @@ def nomina_origen_subir(request):
                          'resultado': r, 'recargados': recargados})
 
 
-@login_required
+@requiere_nomina
 @require_POST
 def nomina_origen_config(request):
     anio = _entero_o_none(request.POST.get('anio_base'))
@@ -453,7 +549,7 @@ def nomina_origen_config(request):
     return JsonResponse({'status': 'ok', 'msg': msg})
 
 
-@login_required
+@requiere_nomina
 @require_POST
 def nomina_origen_borrar(request):
     anio = _entero_o_none(request.POST.get('anio'))
@@ -463,7 +559,7 @@ def nomina_origen_borrar(request):
     return JsonResponse({'status': 'ok', 'msg': f'{n} filas del {anio} eliminadas ✅'})
 
 
-@login_required
+@requiere_nomina
 @require_POST
 def nomina_recargar_bases(request):
     with nomina.bloqueo():
@@ -487,7 +583,7 @@ def nomina_recargar_bases(request):
     return JsonResponse({'status': 'ok', 'conteo': conteo, 'msg': msg})
 
 
-@login_required
+@requiere_nomina
 @require_GET
 def nomina_origen_plantilla(request):
     respuesta = HttpResponse(
@@ -497,7 +593,7 @@ def nomina_origen_plantilla(request):
     return respuesta
 
 
-@login_required
+@requiere_nomina
 @require_GET
 def nomina_origen_exportar(request, anio):
     campos = ['anio', 'fecha_corte', *[c.lower() for c in origen.COLUMNAS_PLANTILLA]]
@@ -524,13 +620,13 @@ def _mensaje_distribucion(r, accion):
             '· valores repartidos tal cual, sin recalcular ✅')
 
 
-@login_required
+@requiere_nomina
 @require_GET
 def nomina_distribucion(request):
     return JsonResponse({'data': nomina.listar_distribuciones()})
 
 
-@login_required
+@requiere_nomina
 @require_POST
 def nomina_distribucion_aplicar(request):
     cuerpo = _json(request)
@@ -545,7 +641,7 @@ def nomina_distribucion_aplicar(request):
                          'resultado': r, 'distribuciones': nomina.listar_distribuciones()})
 
 
-@login_required
+@requiere_nomina
 @require_POST
 def nomina_distribucion_quitar(request):
     cuerpo = _json(request)
@@ -560,7 +656,7 @@ def nomina_distribucion_quitar(request):
                          'resultado': r, 'distribuciones': nomina.listar_distribuciones()})
 
 
-@login_required
+@requiere_nomina
 @require_POST
 def nomina_distribucion_activar(request):
     """Activa o desactiva la distribución de esas personas sin borrarla."""
@@ -587,13 +683,13 @@ def nomina_distribucion_activar(request):
 #  ARL por cargo (seguridad social de asistencia técnica)
 # ══════════════════════════════════════════════════════════════════════
 
-@login_required
+@requiere_nomina
 @require_GET
 def nomina_arl_cargos(request):
     return JsonResponse({'data': nomina.arl_cargos_asistencia()})
 
 
-@login_required
+@requiere_nomina
 @require_POST
 def nomina_arl_cargo_guardar(request):
     """Elige la ARL de un cargo ({cargo, porcentaje}); porcentaje null = automática."""
@@ -617,7 +713,7 @@ def nomina_arl_cargo_guardar(request):
                              recalculados, cargos=nomina.arl_cargos_asistencia())
 
 
-@login_required
+@requiere_nomina
 @require_POST
 def nomina_recalcular_todo(request):
     with nomina.bloqueo():
@@ -626,7 +722,7 @@ def nomina_recalcular_todo(request):
     return JsonResponse({'status': 'ok', 'msg': 'Todo el presupuesto de nómina fue recalculado ✅'})
 
 
-@login_required
+@requiere_nomina
 @require_POST
 def nomina_revertir_recalculo(request):
     """Deja la nómina y los parámetros como estaban antes del último recálculo."""
@@ -642,7 +738,7 @@ def nomina_revertir_recalculo(request):
     })
 
 
-@login_required
+@requiere_nomina
 @require_GET
 def nomina_resumen(request):
     return JsonResponse({'data': nomina.resumen()})
@@ -652,8 +748,24 @@ def nomina_resumen(request):
 #  Tabla de un concepto (o de todos)
 # ══════════════════════════════════════════════════════════════════════
 
-@login_required
+@pantalla_spa
+@requiere_nomina
 def nomina_tabla(request, tipo):
+    """Página (React) de un concepto o de todos; los datos los da api_tabla_nomina."""
+    if tipo != TODOS:
+        _concepto_o_404(tipo)
+
+
+@require_GET
+@requiere_nomina
+def api_tabla_nomina(request, tipo):
+    """Configuración de la pantalla de un concepto (la que antes iba en pt-config / pt-listas)."""
+    if tipo != TODOS and tipo not in nomina.CONCEPTOS:
+        return _error(f'Concepto de nómina desconocido: {tipo}', 404)
+    return JsonResponse(_config_tabla(request, tipo))
+
+
+def _config_tabla(request, tipo):
     params = nomina.Parametros.cargar()
 
     if tipo == TODOS:
@@ -669,8 +781,7 @@ def nomina_tabla(request, tipo):
                      'activarDistribucion': reverse('nomina_distribucion_activar')},
             'parametros': [], 'depende': [], 'afecta': [],
         }
-        return render(request, 'presupuesto_nomina/tabla_concepto.html',
-                      {'config': config, 'titulo': config['etiqueta'], 'listas': _listas()})
+        return {'config': config, 'titulo': config['etiqueta'], 'listas': _listas()}
 
     c = _concepto_o_404(tipo)
     config = {
@@ -712,14 +823,14 @@ def nomina_tabla(request, tipo):
         # la copia local del autoguardado es por usuario
         'usuario': request.user.get_username(),
     }
-    return render(request, 'presupuesto_nomina/tabla_concepto.html', {
+    return {
         'config': config,
         'titulo': f'Presupuesto nómina - {c.etiqueta}',
         'listas': _listas(),
-    })
+    }
 
 
-@login_required
+@requiere_nomina
 @require_GET
 def nomina_datos(request, tipo):
     if tipo != TODOS:
@@ -740,7 +851,7 @@ def _respuesta_cambio(tipo, mensaje, recalculados, **extra):
     })
 
 
-@login_required
+@requiere_nomina
 @require_POST
 def nomina_guardar(request, tipo):
     _concepto_o_404(tipo)
@@ -782,7 +893,7 @@ def nomina_guardar(request, tipo):
     return _respuesta_cambio(tipo, mensaje, recalculados, resumen=resumen, nuevos=nuevos, aviso=aviso)
 
 
-@login_required
+@requiere_nomina
 @require_POST
 def nomina_base_editable(request, tipo):
     """Guarda el valor base editable de un concepto (p. ej. la base del auxilio
@@ -807,7 +918,7 @@ def nomina_base_editable(request, tipo):
                                    f'{c.etiqueta} recalculado ({creadas} filas) ✅', recalculados, valor=valor)
 
 
-@login_required
+@requiere_nomina
 @require_POST
 def nomina_cargar(request, tipo):
     c = _concepto_o_404(tipo)
@@ -831,7 +942,7 @@ def nomina_cargar(request, tipo):
     return _respuesta_cambio(tipo, mensaje, recalculados)
 
 
-@login_required
+@requiere_nomina
 @require_POST
 def nomina_borrar(request, tipo):
     c = _concepto_o_404(tipo)
@@ -872,13 +983,13 @@ def _respuesta_excel(df, nombre_archivo, hoja):
     return respuesta
 
 
-@login_required
+@requiere_nomina(con_aprobador=True)
 def exportar_excel_nomina(request):
     """Una fila por registro, con los 12 meses en columnas."""
     return _respuesta_excel(_dataframe_nomina(False), 'Presupuesto_Nomina.xlsx', 'Presupuesto')
 
 
-@login_required
+@requiere_nomina(con_aprobador=True)
 def exportar_nomina_vertical(request):
     """Una fila por registro y mes (formato largo, para tablas dinámicas)."""
     return _respuesta_excel(_dataframe_nomina(True),

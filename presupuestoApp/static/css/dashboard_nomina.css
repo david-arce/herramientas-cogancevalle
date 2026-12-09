@@ -1,6 +1,6 @@
-/* Estilos de dashboard_nomina.html (antes en un <style> dentro de la plantilla).
+/* Estilos del tablero de nómina.
    Usado por:
-   - templates/presupuesto_nomina/dashboard_nomina.html
+   - frontend/src/paginas/presupuesto/nomina/TableroNomina.jsx
 */
 
 .conf-listo { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;

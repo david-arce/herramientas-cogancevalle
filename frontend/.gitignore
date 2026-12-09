@@ -1,0 +1,5 @@
+node_modules/
+
+# La build se versiona: Railway (Railpack) construye solo la parte de Python y Django la sirve.
+# El .gitignore de la raíz ignora dist/; aquí se vuelve a incluir.
+!dist/

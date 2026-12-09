@@ -18,18 +18,24 @@ pero la API entrega y recibe filas HORIZONTALES (una columna por mes), que es
 como las muestra la grilla. La conversión está en models_presupuesto.py.
 """
 import datetime
+from functools import wraps
 import json
 import re
 
 import pandas as pd
 from django.contrib.auth.decorators import login_required
+from django.core.exceptions import PermissionDenied
+from .decoradores import requiere_sesion, requiere_sesion_datos  # sin sesión: login o 401
 from django.db import DatabaseError, connection, transaction
 from django.db.models import Count, F, Max, Sum
 from django.db.models.functions import Coalesce
-from django.http import HttpResponse, HttpResponseForbidden, JsonResponse
-from django.shortcuts import redirect, render
+from django.http import Http404, HttpResponse, JsonResponse
+from django.shortcuts import redirect
 from django.urls import reverse
 from django.utils import timezone
+from django.views.decorators.http import require_GET
+
+from herramientas_cg.frontend import api_login_required, cuerpo, pantalla_spa
 
 from . import destinos_nomina
 from .log_cargas import log_carga
@@ -116,23 +122,6 @@ SEDE_CONFIG = {
 # se acepta para que no se rompan enlaces o pantallas que aún la usen.
 ALIAS_AREA_CONSOLIDADO = {
     "gh": "gestion-humana", "ocupacional": "salud-ocupacional", "comercial-costos": "comercial-gastos",
-}
-
-TEMPLATES_CONSOLIDADO = {
-    "almacen-buga": "presupuesto_consolidado/presupuesto_almacen_buga.html",
-    "almacen-cali": "presupuesto_consolidado/presupuesto_almacen_cali.html",
-    "almacen-cartago": "presupuesto_consolidado/presupuesto_almacen_cartago.html",
-    "almacen-tulua": "presupuesto_consolidado/presupuesto_almacen_tulua.html",
-    "comercial-gastos": "presupuesto_consolidado/presupuesto_comercial_costos.html",
-    "comunicaciones": "presupuesto_consolidado/presupuesto_comunicaciones.html",
-    "contabilidad": "presupuesto_consolidado/presupuesto_contabilidad.html",
-    "gerencia": "presupuesto_consolidado/presupuesto_gerencia.html",
-    "gestion-riesgos": "presupuesto_consolidado/presupuesto_gestion_riesgos.html",
-    "gh": "presupuesto_consolidado/presupuesto_GH.html",
-    "logistica": "presupuesto_consolidado/presupuesto_logistica.html",
-    "ocupacional": "presupuesto_consolidado/presupuesto_ocupacional.html",
-    "servicios-tecnicos": "presupuesto_consolidado/presupuesto_servicios_tecnicos.html",
-    "tecnologia": "presupuesto_consolidado/presupuesto_tecnologia.html",
 }
 
 
@@ -328,32 +317,65 @@ def _cuerpo_json(request):
 # ---------------------------------------------------------------------------
 # Vista del área: una sola pantalla para editar y subir
 # ---------------------------------------------------------------------------
+def _version_json(v):
+    """Una versión de _resumen_versiones lista para JSON (fecha ISO)."""
+    return {**v, "fecha": v["fecha"].isoformat() if v["fecha"] else None,
+            "total_enviado": float(v["total_enviado"]) if v["total_enviado"] is not None else None}
+
+
+def _config_o_403(request, sede):
+    """Configuración de la sede si el usuario puede verla; si no, PermissionDenied (403)."""
+    config = _config_sede(sede)
+    if not config:
+        raise PermissionDenied("⛔ Sede no configurada.")
+    if not _usuario_autorizado(request, sede):
+        raise PermissionDenied("⛔ No tienes permisos para acceder a esta página.")
+    return config
+
+
+def _datos_auxiliar(request, sede):
+    """Pantalla del área (React: AuxiliarSede.jsx). PermissionDenied si no puede editar."""
+    config = _config_o_403(request, sede)
+    cerrado = _plazo_vencido(request, sede)
+    if cerrado:
+        raise PermissionDenied(f"⛔ El plazo para editar este presupuesto cerró el {cerrado:%d/%m/%Y}")
+    versiones = _resumen_versiones(sede)
+    fecha_limite, _ = fecha_limite_edicion(sede)
+    return {
+        "sede": sede,
+        "sede_label": config["label"],
+        "ultima_version": _version_json(versiones[-1]) if versiones else None,
+        "fecha_limite": fecha_limite.isoformat() if fecha_limite else None,
+        "sin_limite": _es_aprobador(request),
+        "usuario": request.user.username,
+    }
+
+
+def _api_403(vista):
+    """El API de estas pantallas responde 403 con el motivo (plazo cerrado, sin permiso…)."""
+    @wraps(vista)
+    def envuelta(request, *args, **kwargs):
+        try:
+            return vista(request, *args, **kwargs)
+        except PermissionDenied as e:
+            return JsonResponse({"status": "error", "success": False,
+                                 "msg": str(e) or "No tienes permiso para realizar esta acción."}, status=403)
+    return envuelta
+
+
+@pantalla_spa
 @login_required
 def tabla_auxiliar_sede(request, sede):
     if (vieja := _redirigir_clave_vieja("tabla_auxiliar_sede", sede)):
         return vieja
-    config = _config_sede(sede)
-    if not config:
-        return HttpResponseForbidden("⛔ Sede no configurada.")
-    if not _usuario_autorizado(request, sede):
-        return HttpResponseForbidden("⛔ No tienes permisos para acceder a esta página.")
+    _datos_auxiliar(request, sede)
 
-    cerrado = _plazo_vencido(request, sede)
-    if cerrado:
-        return HttpResponseForbidden(
-            "⛔ El plazo para editar este presupuesto cerró el "
-            f"{cerrado.strftime('%d/%m/%Y')}"
-        )
 
-    versiones = _resumen_versiones(sede)
-    fecha_limite, _ = fecha_limite_edicion(sede)
-    return render(request, "presupuesto_general/aux_presupuesto_almacen_sede.html", {
-        "sede": sede,
-        "sede_label": config["label"],
-        "ultima_version": versiones[-1] if versiones else None,
-        "fecha_limite": fecha_limite,
-        "sin_limite": _es_aprobador(request),
-    })
+@require_GET
+@api_login_required
+@_api_403
+def api_auxiliar_sede(request, sede):
+    return JsonResponse(_datos_auxiliar(request, sede))
 
 
 # ── Control de cambios del borrador del área ──
@@ -385,9 +407,13 @@ def _firma_filas(filas):
             for f in filas]
 
 
+@requiere_sesion_datos
 def obtener_temp_sede(request, sede):
     if not _config_sede(sede):
         return JsonResponse({"error": "Sede no configurada"}, status=404)
+    if not _usuario_autorizado(request, sede):
+        # Antes cualquier usuario con sesión podía leer el presupuesto de cualquier área
+        return JsonResponse({"status": "error", "message": "Sin permisos"}, status=403)
     filas = _filas(sede, AUXILIAR).horizontal()
     if request.GET.get("con_token"):
         return JsonResponse({"data": filas, "token": _token_borrador(sede)})
@@ -511,29 +537,42 @@ def subir_presupuesto_sede(request, sede):
 # ---------------------------------------------------------------------------
 # Vista del aprobador: revisar, editar y aprobar versiones
 # ---------------------------------------------------------------------------
-@login_required
-def presupuesto_sede(request, sede):
-    if (vieja := _redirigir_clave_vieja("presupuesto_sede", sede)):
-        return vieja
-    config = _config_sede(sede)
-    if not config:
-        return HttpResponseForbidden("⛔ Sede no configurada.")
+def _datos_revision(request, sede):
+    """Pantalla del aprobador (React: RevisionSede.jsx).
+    Al área (no aprobador) se le indica su única pantalla en `redirigir`."""
+    config = _config_o_403(request, sede)
     if not _es_aprobador(request):
-        # El área tiene una sola pantalla: se la enviamos directamente.
-        if _usuario_autorizado(request, sede):
-            return redirect("tabla_auxiliar_sede", sede=sede)
-        return HttpResponseForbidden("⛔ No tienes permisos para acceder a esta página.")
-
+        return {"redirigir": reverse("tabla_auxiliar_sede", args=[sede])}
     versiones = _resumen_versiones(sede)
-    return render(request, "presupuesto_general/revision_presupuesto_sede.html", {
+    return {
+        "redirigir": None,
         "sede": sede,
         "sede_label": config["label"],
-        "versiones": versiones,
+        "versiones": [_version_json(v) for v in versiones],
         "version_actual": versiones[-1]["numero"] if versiones else None,
         "cuenta5": estado_cuenta5(sede),   # mismo estado que muestran las tarjetas
         "ultima_aprobada": _ultima_version(sede, APROBADO),
         "borrador_filas": _filas(sede, AUXILIAR).values("linea").distinct().count(),
-    })
+        "usuario": request.user.username,
+    }
+
+
+@pantalla_spa
+@login_required
+def presupuesto_sede(request, sede):
+    if (vieja := _redirigir_clave_vieja("presupuesto_sede", sede)):
+        return vieja
+    datos = _datos_revision(request, sede)
+    if datos["redirigir"]:
+        # El área tiene una sola pantalla: se la enviamos directamente.
+        return redirect(datos["redirigir"])
+
+
+@require_GET
+@api_login_required
+@_api_403
+def api_revision_sede(request, sede):
+    return JsonResponse(_datos_revision(request, sede))
 
 
 @login_required
@@ -645,21 +684,37 @@ def borrar_presupuesto_sede(request, sede):
 # ---------------------------------------------------------------------------
 # Aprobado (solo lectura)
 # ---------------------------------------------------------------------------
+def _datos_aprobado(request, sede):
+    """Aprobado vigente, solo lectura (React: SoloLecturaSede.jsx)."""
+    config = _config_o_403(request, sede)
+    ultima = _ultima_version(sede, APROBADO) or "—"
+    return {
+        "sede": sede,
+        "sede_label": config["label"],
+        "titulo": f"Presupuesto {config['label']} — aprobado",
+        "subtitulo": ("Solo lectura. Para cambiar algo, edita y vuelve a aprobar la versión "
+                      "desde la pantalla de revisión."),
+        # Partes del aviso: [texto, en negrita]
+        "aviso": [["Versión aprobada vigente: ", False], [f"v{ultima}", True]],
+        "url_obtener": reverse("obtener_presupuesto_aprobado_sede", args=[sede]),
+        "nombre_export": f"presupuesto_{sede}_aprobado",
+        "texto_vacio": "Todavía no hay un presupuesto aprobado.",
+    }
+
+
+@pantalla_spa
 @login_required
 def presupuesto_aprobado_sede(request, sede):
     if (vieja := _redirigir_clave_vieja("presupuesto_aprobado_sede", sede)):
         return vieja
-    config = _config_sede(sede)
-    if not config:
-        return HttpResponseForbidden("⛔ Sede no configurada.")
-    if not _usuario_autorizado(request, sede):
-        return HttpResponseForbidden("⛔ No tienes permisos para acceder a esta página.")
+    _datos_aprobado(request, sede)
 
-    return render(request, "presupuesto_general/presupuesto_sede_readonly.html", {
-        "sede": sede,
-        "sede_label": config["label"],
-        "ultima_version": _ultima_version(sede, APROBADO) or "—",
-    })
+
+@require_GET
+@api_login_required
+@_api_403
+def api_aprobado_sede(request, sede):
+    return JsonResponse(_datos_aprobado(request, sede))
 
 
 @login_required
@@ -712,29 +767,38 @@ def actualizar_borrador_sede(request, sede):
     })
 
 
-@login_required
-def presupuesto_preaprobado_sede(request, sede, version):
-    """Lo que envió el área en una versión (copia de auditoría, solo lectura)."""
-    config = _config_sede(sede)
-    if not config:
-        return HttpResponseForbidden("⛔ Sede no configurada.")
-    if not _usuario_autorizado(request, sede):
-        return HttpResponseForbidden("⛔ No tienes permisos para acceder a esta página.")
+def _datos_enviado(request, sede, version):
+    """Lo que envió el área en una versión: copia de auditoría, solo lectura (React: SoloLecturaSede.jsx)."""
+    config = _config_o_403(request, sede)
     copia = _filas(sede, PREAPROBADO).filter(version=version)
     fecha = copia.aggregate(f=Max("fecha_version"))["f"]
-    return render(request, "presupuesto_general/presupuesto_sede_readonly.html", {
+    return {
         "sede": sede,
         "sede_label": config["label"],
         "titulo": f"Presupuesto {config['label']} — lo que envió el área (v{version})",
         "subtitulo": ("Copia de auditoría: es exactamente lo que el área envió al pulsar “Subir presupuesto”. "
                       "No se puede editar; los ajustes del revisor se hacen en la versión de trabajo."),
-        "aviso": (f"Versión <b>v{version}</b> enviada por el área el <b>{fecha:%d/%m/%Y}</b>" if fecha
-                  else f"La versión v{version} no tiene copia de lo que envió el área "
-                       "(se subió antes de que existiera la copia de auditoría)."),
+        "aviso": ([["Versión ", False], [f"v{version}", True], [" enviada por el área el ", False],
+                   [f"{fecha:%d/%m/%Y}", True]] if fecha
+                  else [[f"La versión v{version} no tiene copia de lo que envió el área "
+                         "(se subió antes de que existiera la copia de auditoría).", False]]),
         "url_obtener": reverse("obtener_presupuesto_preaprobado_sede", args=[sede, version]),
         "nombre_export": f"presupuesto_{sede}_v{version}_enviado_por_area",
         "texto_vacio": "Esta versión no tiene copia de lo que envió el área.",
-    })
+    }
+
+
+@pantalla_spa
+@login_required
+def presupuesto_preaprobado_sede(request, sede, version):
+    _datos_enviado(request, sede, version)
+
+
+@require_GET
+@api_login_required
+@_api_403
+def api_enviado_sede(request, sede, version):
+    return JsonResponse(_datos_enviado(request, sede, version))
 
 
 @login_required
@@ -746,16 +810,24 @@ def obtener_presupuesto_preaprobado_sede(request, sede, version):
     return JsonResponse({"data": _filas(sede, PREAPROBADO).filter(version=version).horizontal()})
 
 
+@requiere_sesion_datos
 def obtener_presupuesto_aprobado_sede(request, sede):
     if not _config_sede(sede):
         return JsonResponse({"error": "Sede no configurada"}, status=404)
+    if not _usuario_autorizado(request, sede):
+        # Antes cualquier usuario con sesión podía leer el presupuesto de cualquier área
+        return JsonResponse({"status": "error", "message": "Sin permisos"}, status=403)
     return JsonResponse({"data": _filas(sede, APROBADO).ultima_version().horizontal()})
 
 
 # ---------------------------------------------------------------------------
 # Exportar todos los aprobados (última versión de cada área)
 # ---------------------------------------------------------------------------
+@requiere_sesion
 def exportar_excel_presupuestos(request):
+    """Excel con el aprobado vigente de todas las áreas (barra lateral del aprobador).
+    Antes lo descargaba cualquiera con sesión; ahora solo el aprobador."""
+    solo_aprobador(request)
     marcos = []
     for area, config in SEDE_CONFIG.items():
         filas = _filas(area, APROBADO).ultima_version().horizontal()
@@ -782,27 +854,35 @@ def exportar_excel_presupuestos(request):
 # ---------------------------------------------------------------------------
 # Presupuesto consolidado (vistas por área del aprobado)
 # ---------------------------------------------------------------------------
+@requiere_sesion
 def presupuesto_consolidado(request, area):
-    template = TEMPLATES_CONSOLIDADO.get(area) or TEMPLATES_CONSOLIDADO.get(ALIAS_AREA_CONSOLIDADO.get(area))
-    if not template:
-        return HttpResponseForbidden("⛔ Área no válida.")
-    return render(request, template)
+    """URL vieja del aprobado de un área (sus plantillas ya no existen y la página daba error 500):
+    lleva a la pantalla del aprobado del área, que muestra los mismos datos y pide los permisos."""
+    clave = _area_consolidado(area)
+    if not clave:
+        raise Http404("Área no válida.")
+    return redirect("presupuesto_aprobado_sede", sede=clave)
 
 
+@requiere_sesion_datos
 def obtener_presupuesto_consolidado(request, area):
     clave = _area_consolidado(area)
     if not clave:
-        return HttpResponseForbidden("⛔ Área no válida.")
+        return JsonResponse({"status": "error", "message": "Área no válida"}, status=404)
+    if not _es_aprobador(request):
+        # Antes cualquier usuario con sesión podía leer el aprobado de cualquier área
+        return JsonResponse({"status": "error", "message": "Sin permisos"}, status=403)
     return JsonResponse({"data": _filas(clave, APROBADO).ultima_version().horizontal()})
 
 
+@requiere_sesion_datos
 def guardar_presupuesto_consolidado(request, area):
     if request.method != "POST":
         return JsonResponse({"status": "error", "message": "Método no permitido"}, status=405)
 
     clave = _area_consolidado(area)
     if not clave:
-        return HttpResponseForbidden("⛔ Área no válida.")
+        return JsonResponse({"status": "error", "message": "Área no válida"}, status=404)
     if not _es_aprobador(request):
         return JsonResponse({"status": "error", "message": "Sin permisos"}, status=403)
 
@@ -1011,36 +1091,49 @@ def quitar_cuenta5_sede(request, sede):
 # ---------------------------------------------------------------------------
 # Ajustes → Plazos de edición (solo el aprobador)
 # ---------------------------------------------------------------------------
+def solo_aprobador(request):
+    """Para las pantallas y el API de Ajustes: sin permiso, 403 (página de error o JSON)."""
+    if not _es_aprobador(request):
+        raise PermissionDenied("No tienes permisos para acceder a esta página.")
+
+
+@pantalla_spa
 @login_required
 def ajustes_plazos_edicion(request):
-    if not _es_aprobador(request):
-        return HttpResponseForbidden("⛔ No tienes permisos para acceder a esta página.")
+    """Pantalla (React). Datos y guardado: api_plazos_edicion."""
+    solo_aprobador(request)
 
+
+def guardar_plazos(datos, usuario):
+    """datos: {"fecha_<área>": "AAAA-MM-DD" | ""}. Vacío = fecha automática.
+    Devuelve la lista de errores; si hay alguno no se guarda nada."""
     errores = []
-    if request.method == "POST":
-        nuevos = {}
-        for area, config in SEDE_CONFIG.items():
-            valor = (request.POST.get(f"fecha_{area}") or "").strip()
-            if not valor:
-                nuevos[area] = None
-                continue
-            try:
-                nuevos[area] = datetime.date.fromisoformat(valor)
-            except ValueError:
-                errores.append(f"{config['label']}: fecha inválida ({valor})")
-        if not errores:
-            with transaction.atomic():
-                for area, fecha in nuevos.items():
-                    if fecha is None:
-                        PlazoEdicionArea.objects.filter(area=area).delete()
-                    else:
-                        PlazoEdicionArea.objects.update_or_create(
-                            area=area,
-                            defaults={"fecha_limite": fecha, "actualizado_por": request.user.username},
-                        )
-            return redirect(f"{request.path}?guardado=1")
+    nuevos = {}
+    for area, config in SEDE_CONFIG.items():
+        valor = (datos.get(f"fecha_{area}") or "").strip()
+        if not valor:
+            nuevos[area] = None
+            continue
+        try:
+            nuevos[area] = datetime.date.fromisoformat(valor)
+        except ValueError:
+            errores.append(f"{config['label']}: fecha inválida ({valor})")
+    if errores:
+        return errores
+    with transaction.atomic():
+        for area, fecha in nuevos.items():
+            if fecha is None:
+                PlazoEdicionArea.objects.filter(area=area).delete()
+            else:
+                PlazoEdicionArea.objects.update_or_create(
+                    area=area,
+                    defaults={"fecha_limite": fecha, "actualizado_por": usuario.username},
+                )
+    return []
 
-    hoy = timezone.localdate()
+
+def filas_plazos(hoy):
+    """Plazo de cada área: configurado, automático, el que rige y si hoy está abierto."""
     configuradas = dict(PlazoEdicionArea.objects.values_list("area", "fecha_limite"))
     filas = []
     for area, config in sorted(SEDE_CONFIG.items(), key=lambda kv: kv[1]["label"]):
@@ -1056,11 +1149,57 @@ def ajustes_plazos_edicion(request):
             "abierto": hoy <= efectiva,
             "dias": (efectiva - hoy).days,
         })
-    return render(request, "ajustes/plazos_edicion.html", {
+    return filas
+
+
+@api_login_required
+def api_plazos_edicion(request):
+    """GET: plazos por área. POST (fecha_<área>=AAAA-MM-DD, vacío = automática): guarda."""
+    solo_aprobador(request)
+    if request.method == "POST":
+        errores = guardar_plazos(cuerpo(request), request.user)
+        if errores:
+            return JsonResponse({"ok": False, "msg": "No se guardó nada", "errores": errores}, status=400)
+    elif request.method != "GET":
+        return JsonResponse({"ok": False, "msg": "Método no permitido"}, status=405)
+
+    hoy = timezone.localdate()
+    filas = [
+        {**f, **{k: (f[k].isoformat() if f[k] else None) for k in ("configurada", "automatica", "efectiva")}}
+        for f in filas_plazos(hoy)
+    ]
+    return JsonResponse({
+        "ok": True,
+        "msg": "Plazos guardados ✅" if request.method == "POST" else "",
+        "hoy": hoy.isoformat(),
         "filas": filas,
-        "hoy": hoy,
-        "guardado": request.GET.get("guardado") == "1",
-        "errores": errores,
+    })
+
+
+# ---------------------------------------------------------------------------
+# Ajustes → Destinos de nómina (solo el aprobador)
+# ---------------------------------------------------------------------------
+@pantalla_spa
+@login_required
+def ajustes_destinos_nomina(request):
+    """Pantalla (React). Datos y guardado: api_destinos_nomina."""
+    solo_aprobador(request)
+
+
+@api_login_required
+def api_destinos_nomina(request):
+    """GET: personas y opciones. POST (destino::<persona>||<área>, comercial::<persona>): guarda."""
+    solo_aprobador(request)
+    if request.method == "POST":
+        errores = destinos_nomina.guardar_formulario(cuerpo(request), request.user)
+        if errores:
+            return JsonResponse({"ok": False, "msg": "No se guardó nada", "errores": errores}, status=400)
+    elif request.method != "GET":
+        return JsonResponse({"ok": False, "msg": "Método no permitido"}, status=405)
+    return JsonResponse({
+        "ok": True,
+        "msg": "Destinos guardados ✅" if request.method == "POST" else "",
+        **destinos_nomina.datos_pantalla(),
     })
 
 

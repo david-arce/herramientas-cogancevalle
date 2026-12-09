@@ -1799,7 +1799,9 @@
       });
     });
   }
-  document.addEventListener('DOMContentLoaded', () => recordarSecciones());
+  // React carga este script cuando la página ya está lista: entonces se llama enseguida
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => recordarSecciones());
+  else recordarSecciones();
 
   global.PT = {
     MESES, Columnas, TablaPresupuesto,

@@ -14,8 +14,9 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
-from django.http import FileResponse, Http404
-from django.shortcuts import redirect, render
+from django.http import FileResponse, Http404, JsonResponse
+
+from herramientas_cg.frontend import api_login_required, mensajes_json, pantalla_spa
 from openpyxl import load_workbook
 
 from .models import ConfigProveedorSku
@@ -149,69 +150,93 @@ def _sin_repetidos(registros):
     return list(unicos.values()), len(registros) - len(unicos)
 
 
+@pantalla_spa
 @login_required
 def config_proveedores(request):
     _solo_admin(request)
 
-    if request.method == 'POST':
-        modo = request.POST.get('modo', 'pegar')
-        reemplazar_todo = request.POST.get('reemplazar_todo') == 'on'
-        try:
-            if modo == 'archivo':
-                archivo = request.FILES.get('archivo_excel')
-                if not archivo:
-                    messages.error(request, "Debes seleccionar un archivo Excel.")
-                    return redirect('config_proveedores')
-                if not archivo.name.lower().endswith(('.xlsx', '.xlsm')):
-                    messages.error(request, "El archivo debe ser de Excel (.xlsx).")
-                    return redirect('config_proveedores')
-                if archivo.size > TAMANO_MAXIMO_EXCEL:
-                    messages.error(request, "El archivo supera el tamaño máximo de 5 MB.")
-                    return redirect('config_proveedores')
-                registros, errores = parsear_excel(archivo)
-            else:
-                texto = request.POST.get('texto_pegado', '')
-                if not texto.strip():
-                    messages.error(request, "Debes pegar los datos en el cuadro de texto.")
-                    return redirect('config_proveedores')
-                registros, errores = parsear_texto_pegado(texto)
-        except Exception as e:
-            messages.error(request, f"Error leyendo los datos: {e}")
-            return redirect('config_proveedores')
 
-        if not registros:
-            messages.error(request, "No se encontraron registros válidos para cargar.")
-            return redirect('config_proveedores')
-        registros, repetidos = _sin_repetidos(registros)
+def _cargar_config(request):
+    """Guarda la configuración pegada o del Excel. Deja el resultado en `messages`."""
+    modo = request.POST.get('modo', 'pegar')
+    reemplazar_todo = request.POST.get('reemplazar_todo') == 'on'
+    try:
+        if modo == 'archivo':
+            archivo = request.FILES.get('archivo_excel')
+            if not archivo:
+                messages.error(request, "Debes seleccionar un archivo Excel.")
+                return
+            if not archivo.name.lower().endswith(('.xlsx', '.xlsm')):
+                messages.error(request, "El archivo debe ser de Excel (.xlsx).")
+                return
+            if archivo.size > TAMANO_MAXIMO_EXCEL:
+                messages.error(request, "El archivo supera el tamaño máximo de 5 MB.")
+                return
+            registros, errores = parsear_excel(archivo)
+        else:
+            texto = request.POST.get('texto_pegado', '')
+            if not texto.strip():
+                messages.error(request, "Debes pegar los datos en el cuadro de texto.")
+                return
+            registros, errores = parsear_texto_pegado(texto)
+    except Exception as e:
+        messages.error(request, f"Error leyendo los datos: {e}")
+        return
 
-        with transaction.atomic():
-            if reemplazar_todo:
-                ConfigProveedorSku.objects.all().delete()
-                ConfigProveedorSku.objects.bulk_create(
-                    [ConfigProveedorSku(**r) for r in registros], batch_size=500,
+    if not registros:
+        messages.error(request, "No se encontraron registros válidos para cargar.")
+        return
+    registros, repetidos = _sin_repetidos(registros)
+
+    with transaction.atomic():
+        if reemplazar_todo:
+            ConfigProveedorSku.objects.all().delete()
+            ConfigProveedorSku.objects.bulk_create(
+                [ConfigProveedorSku(**r) for r in registros], batch_size=500,
+            )
+        else:
+            for r in registros:
+                ConfigProveedorSku.objects.update_or_create(
+                    proveedor=r['proveedor'], sku=r['sku'],
+                    defaults={k: v for k, v in r.items() if k not in ('proveedor', 'sku')},
                 )
-            else:
-                for r in registros:
-                    ConfigProveedorSku.objects.update_or_create(
-                        proveedor=r['proveedor'], sku=r['sku'],
-                        defaults={k: v for k, v in r.items() if k not in ('proveedor', 'sku')},
-                    )
-        logger.info("Configuración de proveedores cargada por %s: %s registros (reemplazar_todo=%s)",
-                    request.user.username, len(registros), reemplazar_todo)
+    logger.info("Configuración de proveedores cargada por %s: %s registros (reemplazar_todo=%s)",
+                request.user.username, len(registros), reemplazar_todo)
 
-        msg = f"{len(registros)} registros guardados correctamente."
-        if errores:
-            msg += f" ({len(errores)} filas omitidas por errores)"
-        if repetidos:
-            msg += f" {repetidos} filas repetidas (se tomó la última)."
-        messages.success(request, msg)
-        for e in errores[:20]:
-            messages.warning(request, e)
-        return redirect('config_proveedores')
+    msg = f"{len(registros)} registros guardados correctamente."
+    if errores:
+        msg += f" ({len(errores)} filas omitidas por errores)"
+    if repetidos:
+        msg += f" {repetidos} filas repetidas (se tomó la última)."
+    messages.success(request, msg)
+    for e in errores[:20]:
+        messages.warning(request, e)
 
-    return render(request, 'pronosticosWebApp/config_proveedores.html', {
+
+@api_login_required
+def api_config_proveedores(request):
+    """GET: registros actuales (primeros 200). POST: carga (modo pegar/archivo)."""
+    _solo_admin(request)
+    if request.method == 'POST':
+        _cargar_config(request)
+    elif request.method != 'GET':
+        return JsonResponse({'status': 'error', 'msg': 'Método no permitido'}, status=405)
+    registros = [
+        {
+            'proveedor': r.proveedor,
+            'sku': r.sku,
+            'habilitado_traslado': r.habilitado_traslado,
+            'col_base': r.col_base,
+            'col_base_nombre': r.get_col_base_display(),
+            'multiplo': r.multiplo,
+            'dias_inventario': r.dias_inventario,
+        }
+        for r in ConfigProveedorSku.objects.order_by('proveedor', 'sku')[:200]
+    ]
+    return JsonResponse({
         'total_actual': ConfigProveedorSku.objects.count(),
-        'registros': ConfigProveedorSku.objects.order_by('proveedor', 'sku')[:200],
+        'registros': registros,
+        'mensajes': mensajes_json(request),
     })
 
 

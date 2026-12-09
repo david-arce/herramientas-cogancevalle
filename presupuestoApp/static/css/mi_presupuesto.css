@@ -1,6 +1,6 @@
 /* Estilos de mi_presupuesto.html (antes en un <style> dentro de la plantilla).
    Usado por:
-   - templates/asignaciones/mi_presupuesto.html
+   - frontend/src/paginas/presupuesto/MiPresupuesto.jsx (React)
 */
 
 *, *::before, *::after { box-sizing: border-box; }

@@ -1,0 +1,1 @@
+var e=new Map;function t(t,n,r=`No se pudo cargar un archivo de la página. Recárgala.`){return window[n]?Promise.resolve(window[n]):(e.has(t)||e.set(t,new Promise((i,a)=>{let o=document.createElement(`script`);o.src=t,o.async=!0,o.onload=()=>i(window[n]),o.onerror=()=>{e.delete(t),o.remove(),a(Error(r))},document.head.appendChild(o)})),e.get(t))}export{t};

@@ -10,10 +10,13 @@ import json
 
 from django.contrib.auth.decorators import login_required
 from django.db import connection, transaction
-from django.http import HttpResponseForbidden, JsonResponse
-from django.shortcuts import render
+from django.core.exceptions import PermissionDenied
+from django.http import JsonResponse
+
+from herramientas_cg.frontend import pantalla_spa
 from django.views.decorators.http import require_GET, require_POST
 
+from .decoradores import requiere_sesion, requiere_sesion_datos
 from .models import CuentasContables
 
 USUARIOS_AJUSTES = ['admin', 'NICOLAS']
@@ -52,15 +55,16 @@ def _body(request):
 
 
 # ── Página ────────────────────────────────────────────────────────
+@pantalla_spa
 @login_required
 def ajustes_cuentas_contables(request):
+    """Pantalla (React). Datos: listar/crear/actualizar/eliminar_cuenta_contable."""
     if not _permitido(request):
-        return HttpResponseForbidden("⛔ No tienes permisos para acceder a esta página.")
-    return render(request, 'ajustes/cuentas_contables.html')
+        raise PermissionDenied("No tienes permisos para acceder a esta página.")
 
 
 # ── Listar ────────────────────────────────────────────────────────
-@login_required
+@requiere_sesion_datos
 @require_GET
 def listar_cuentas_contables(request):
     if not _permitido(request):
@@ -77,7 +81,7 @@ def listar_cuentas_contables(request):
 
 
 # ── Crear ─────────────────────────────────────────────────────────
-@login_required
+@requiere_sesion
 @require_POST
 def crear_cuenta_contable(request):
     if not _permitido(request):
@@ -103,7 +107,7 @@ def crear_cuenta_contable(request):
 
 
 # ── Editar ────────────────────────────────────────────────────────
-@login_required
+@requiere_sesion
 @require_POST
 def actualizar_cuenta_contable(request):
     """Body: { cuenta_original, cuenta, nom_cuenta }  (se puede cambiar el número)."""
@@ -129,7 +133,7 @@ def actualizar_cuenta_contable(request):
 
 
 # ── Eliminar ──────────────────────────────────────────────────────
-@login_required
+@requiere_sesion
 @require_POST
 def eliminar_cuenta_contable(request):
     """Body: { cuenta }"""
