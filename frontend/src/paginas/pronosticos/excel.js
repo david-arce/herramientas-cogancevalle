@@ -13,6 +13,7 @@
 function escaparXml(texto) {
     return String(texto)
         // Excel no acepta caracteres de control en el XML
+        // eslint-disable-next-line no-control-regex -- se quitan a propósito
         .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '')
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
@@ -143,7 +144,7 @@ function crearLibro() {
 
 function agregarHoja(libro, nombre, filas) {
     // Excel: máximo 31 caracteres, sin : \ / ? * [ ] y nombres únicos
-    let base = String(nombre || 'Hoja').replace(/[:\\/?*\[\]]/g, '').substring(0, 31) || 'Hoja';
+    let base = String(nombre || 'Hoja').replace(/[:\\/?*[\]]/g, '').substring(0, 31) || 'Hoja';
     let final = base;
     let n = 2;
     const usados = libro.hojas.map(h => h.nombre.toLowerCase());

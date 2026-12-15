@@ -3,11 +3,10 @@ import { cargarScript } from '../cargarScript.js';
 import { cargarXlsx } from '../cuentas/sheetjs.js';
 
 /**
- * La grilla tipo Excel del presupuesto por área (presupuestoApp/static/js/grilla_presupuesto.js).
+ * La grilla tipo Excel del presupuesto por área (../scripts/grilla_presupuesto.js).
  *
- * Sigue siendo un script clásico porque también lo usan pantallas de Django (nómina), igual que
- * envio_seguro.js. La grilla busca sus elementos por id (EsqueletoGrilla.jsx los pinta) y deja
- * escuchas en document/window que no se pueden quitar, así que:
+ * La grilla busca sus elementos por id (EsqueletoGrilla.jsx los pinta) y deja escuchas en
+ * document/window que no se pueden quitar, así que:
  *   · se inicia UNA sola vez por carga de página;
  *   · al salir de la pantalla dentro de la app se recarga la página de destino, para que esas
  *     escuchas no queden vivas sobre otra pantalla.
@@ -15,13 +14,12 @@ import { cargarXlsx } from '../cuentas/sheetjs.js';
 const URL_EXCELJS = 'https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js';
 
 export async function cargarGrilla({ conExcelJS = true } = {}) {
-    await Promise.all([
+    const [, , modulo] = await Promise.all([
         cargarXlsx(),
         conExcelJS ? cargarScript(URL_EXCELJS, 'ExcelJS', 'No se pudo cargar la librería de Excel (¿sin conexión a internet?)') : null,
-        cargarScript('/static/js/envio_seguro.js', 'EnvioSeguro'),
+        import('../scripts/grilla_presupuesto.js'),
     ]);
-    // grilla_presupuesto.js necesita EnvioSeguro ya cargado
-    return cargarScript('/static/js/grilla_presupuesto.js', 'GrillaPresupuesto');
+    return modulo.iniciar();
 }
 
 /**

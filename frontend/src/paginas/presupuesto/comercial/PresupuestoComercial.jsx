@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../../../api.js';
 import { useSesion } from '../../../sesion.jsx';
-import { cargarScript } from '../cargarScript.js';
 import LayoutComercial from './LayoutComercial.jsx';
 import { PresupuestoTable, PresupuestoUtils } from './presupuestoTable.js';
 import { cerrarMenus, mensajeDe, traerFilas } from './tablaPresupuesto.js';
@@ -246,7 +245,7 @@ export default function PresupuestoComercial() {
         };
 
         Promise.all([
-            cargarScript('/static/js/envio_seguro.js', 'EnvioSeguro'),
+            import('../scripts/envio_seguro.js').then((m) => m.iniciar()),
             cargarDatos(),
         ]).then(([modulo]) => {
             if (!vigente) return;

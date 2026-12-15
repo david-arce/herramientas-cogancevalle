@@ -2,17 +2,17 @@ import { memo } from 'react';
 import LayoutPresupuesto from '../../../componentes/LayoutPresupuesto.jsx';
 import ErrorPermiso from '../../ErrorPermiso.jsx';
 import { cssPresupuesto } from '../comun.jsx';
-import { AvisoError, DatosJson, SCRIPTS_SUBTOTALES, useConfigPantalla, useScriptsPantalla } from './comun.jsx';
+import { AvisoError, DatosJson, useConfigPantalla, useScriptsPantalla } from './comun.jsx';
 
 /**
  * Comparativo general Ejecutado vs Presupuestado (4 sedes + total) con comentarios.
  * Antes templates/comparativo/comparativo_general.html; la tabla la arma
- * static/js/comparativo_general.js (sufijos de año: del API).
+ * scripts/comparativo_general.js (sufijos de año: del API).
  */
 const ESTILOS = [cssPresupuesto('consolidado_sedes.css'), cssPresupuesto('sedes_tabs.css'), cssPresupuesto('comparativo_general.css')];
-const SCRIPTS = [...SCRIPTS_SUBTOTALES, ['/static/js/comparativo_general.js', 'crearCeldaComentario']];
+const MODULO = () => import('../scripts/comparativo_general.js');
 
-// El HTML de la plantilla: lo maneja el JS clásico, así que React no lo vuelve a pintar.
+// El HTML de la plantilla: lo maneja el módulo de la pantalla (scripts/), así que React no lo vuelve a pintar.
 const Marcado = memo(function Marcado({ datos }) {
     return (
         <>
@@ -156,7 +156,7 @@ const Marcado = memo(function Marcado({ datos }) {
 
 export default function ComparativoGeneral() {
     const [datos, error] = useConfigPantalla('comparativo-general');
-    const errorScripts = useScriptsPantalla(SCRIPTS, !!datos, null);
+    const errorScripts = useScriptsPantalla(MODULO, !!datos);
 
     if (error?.permiso) return <ErrorPermiso mensaje={error.mensaje} />;
 

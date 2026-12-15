@@ -3,7 +3,6 @@ import { useParams } from 'react-router-dom';
 import Pagina from '../../../componentes/Pagina.jsx';
 import ErrorPermiso from '../../ErrorPermiso.jsx';
 import { useDatosPantalla } from '../area/AuxiliarSede.jsx';
-import { cargarScript } from '../cargarScript.js';
 import { ESTILOS_TABLA, useScriptsClasicos } from './comun.js';
 
 /**
@@ -298,12 +297,10 @@ export default function TablaNomina() {
     const config = datos?.config;
 
     const cargar = useCallback(async () => {
-        await cargarScript('/static/js/envio_seguro.js', 'EnvioSeguro');
-        await cargarScript('/static/js/presupuesto_tabla.js', 'PT');
-        // presupuesto_nomina.js arma la tabla (window.tablaNomina) que usan los paneles
-        await cargarScript('/static/js/presupuesto_nomina.js', 'tablaNomina');
-        if (config.conDistribucion) await cargarScript('/static/js/presupuesto_distribucion.js', '__distribucionNomina');
-        if (config.conArlCargo) await cargarScript('/static/js/presupuesto_arl_cargo.js', '__arlCargoNomina');
+        // presupuesto_nomina.js arma la tabla (con presupuesto_tabla.js y envio_seguro.js) que usan los paneles
+        (await import('../scripts/presupuesto_nomina.js')).iniciar();
+        if (config.conDistribucion) (await import('../scripts/presupuesto_distribucion.js')).iniciar();
+        if (config.conArlCargo) (await import('../scripts/presupuesto_arl_cargo.js')).iniciar();
     }, [config]);
     const errorScripts = useScriptsClasicos(cargar, !!config);
 

@@ -680,7 +680,7 @@ function Resumen({ grupos, total }) {
                             ...g.conceptos.map((c) => (
                                 <tr key={c.slug}>
                                     <td>
-                                        {/* la tabla carga scripts clásicos: se abre con una carga completa */}
+                                        {/* la tabla deja escuchas globales: se abre con una carga completa */}
                                         <a href={c.url}>{c.etiqueta}</a>
                                         {c.derivado && <span className="pt-origen pt-origen--sistema" title="Se calcula a partir de otros conceptos">⚙️</span>}
                                     </td>

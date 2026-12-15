@@ -1,10 +1,11 @@
-import { lazy, Suspense, useEffect, useRef } from 'react';
-import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
-import { irAlLogin } from './api.js';
+import { lazy, Suspense, useEffect, useState } from 'react';
+import { Navigate, Route, Routes, useLocation, useParams, useSearchParams } from 'react-router-dom';
+import { api, irAlLogin } from './api.js';
 import Navbar from './componentes/Navbar.jsx';
 import ErrorPermiso from './paginas/ErrorPermiso.jsx';
 import Login from './paginas/Login.jsx';
 import { esPantallaReactPresupuesto } from './paginas/presupuesto/rutas.js';
+import { tieneChequeo } from './rutas.js';
 import { useSesion } from './sesion.jsx';
 
 const Pronosticos = lazy(() => import('./paginas/pronosticos/Pronosticos.jsx'));
@@ -74,13 +75,10 @@ const PANTALLAS_AREA = {
     '/presupuesto/nomina/:tipo/': lazy(() => import('./paginas/presupuesto/nomina/TablaNomina.jsx')),
 };
 
-// Código que puso Django al servir la página (400 = no se pudo, 403 = sin permiso, 404 = no existe, 500 = error).
-const ESTADO_SERVIDOR = document.querySelector('meta[name="estado-servidor"]')?.content || '';
-
 /**
- * Ruta que exige sesión y, opcionalmente, un permiso (función sobre `sesion.permisos`).
- * Es solo para la navegación dentro de React: Django valida lo mismo al cargar la URL
- * y en cada endpoint del API.
+ * Ruta que exige sesión y, opcionalmente, un permiso (función sobre `sesion.permisos`), para no
+ * mostrar ni un instante lo que no se puede ver. El chequeo que vale es el de Django: el de la
+ * vista de esta URL (@pantalla_react), que se consulta con /api/pantalla/?ruta=...
  */
 function Protegida({ permiso, children }) {
     const sesion = useSesion();
@@ -89,7 +87,43 @@ function Protegida({ permiso, children }) {
     }, [sesion.autenticado]);
     if (!sesion.autenticado) return null;
     if (permiso && !permiso(sesion.permisos, sesion)) return <ErrorPermiso />;
+    return <ChequeoDjango>{children}</ChequeoDjango>;
+}
+
+/**
+ * Pregunta a Django si se puede ver la pantalla: sí, no (403 / 404 con el motivo) o ir a otra
+ * (p. ej. /conteo/ lleva a la que le toca al usuario). Se repite al cambiar de ruta, no de ?consulta.
+ */
+function ChequeoDjango({ children }) {
+    const { pathname, search } = useLocation();
+    const conChequeo = tieneChequeo(pathname);
+    const [resultado, setResultado] = useState(null);
+    useEffect(() => {
+        if (!conChequeo) return undefined;
+        let vigente = true;
+        api('/api/pantalla/', { params: { ruta: pathname + search }, cache: 'no-store' })
+            .then((datos) => vigente && setResultado({ pathname, redirect: datos.redirect || '' }))
+            .catch((error) => {
+                // 401: api() ya lleva al login
+                if (vigente && error.status !== 401) {
+                    setResultado({ pathname, estado: String(error.status || 500), mensaje: error.datos?.msg || '' });
+                }
+            });
+        return () => { vigente = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- un cambio de ?consulta no vuelve a preguntar
+    }, [pathname, conChequeo]);
+    if (!conChequeo) return children;
+    if (!resultado || resultado.pathname !== pathname) return null;
+    if (resultado.redirect) return <Navigate to={resultado.redirect} replace />;
+    if (resultado.estado) return <ErrorPermiso estado={resultado.estado} mensaje={resultado.mensaje} />;
     return children;
+}
+
+/** /error/<estado>/?mensaje=...: adonde Django manda una descarga que no se pudo (o un 404 / 500). */
+function PaginaDeError() {
+    const { estado } = useParams();
+    const [params] = useSearchParams();
+    return <ErrorPermiso estado={estado} mensaje={params.get('mensaje') || ''} />;
 }
 
 function Inicio() {
@@ -106,49 +140,45 @@ function Inicio() {
 export default function App() {
     const sesion = useSesion();
     const ubicacion = useLocation();
-    const primeraUbicacion = useRef(ubicacion.key);
-    const errorDelServidor = ['400', '403', '404', '500'].includes(ESTADO_SERVIDOR) && ubicacion.key === primeraUbicacion.current;
 
     if (sesion.cargando) return null;
 
-    let contenido;
-    if (errorDelServidor) {
-        contenido = <ErrorPermiso estado={ESTADO_SERVIDOR} />;
-    } else {
-        contenido = (
-            <Suspense fallback={null}>
-                <Routes>
-                    <Route path="/login/" element={<Login />} />
-                    <Route path="/accounts/login/" element={<Login />} />
-                    <Route path="/" element={<Inicio />} />
-                    <Route path="/clientes-elanco/" element={
-                        <Protegida permiso={(p) => p.puede_clientes_elanco}><ClientesElanco /></Protegida>} />
-                    <Route path="/config-proveedores/" element={
-                        <Protegida permiso={(p) => p.puede_config_proveedores}><ConfigProveedores /></Protegida>} />
-                    <Route path="/conteo/asignar-tareas/" element={
-                        <Protegida permiso={(p) => p.es_admin_conteo}><AsignarTareas /></Protegida>} />
-                    <Route path="/conteo/lista-tareas/" element={
-                        <Protegida permiso={(p) => p.ver_tareas}><TareasContador /></Protegida>} />
-                    <Route path="/conteo/asignar-bodega-usuarios/" element={
-                        <Protegida permiso={(p) => p.es_admin_conteo}><AsignarBodega /></Protegida>} />
-                    <Route path="/conteo/depurar-conteos/" element={
-                        <Protegida permiso={(p) => p.puede_depurar}><DepurarConteos /></Protegida>} />
-                    <Route path="/conteo/depurar-inventario/" element={
-                        <Protegida permiso={(p) => p.puede_depurar}><DepurarInventario /></Protegida>} />
-                    {Object.entries(PANTALLAS_PRESUPUESTO).map(([ruta, [Pantalla, permiso]]) => (
-                        <Route key={ruta} path={ruta} element={<Protegida permiso={permiso}><Pantalla /></Protegida>} />
-                    ))}
-                    {Object.entries(PANTALLAS_AREA).map(([ruta, Pantalla]) => (
-                        <Route key={ruta} path={ruta} element={<Protegida><Pantalla /></Protegida>} />
-                    ))}
-                    <Route path="*" element={<ErrorPermiso estado="404" mensaje="" />} />
-                </Routes>
-            </Suspense>
-        );
-    }
+    const contenido = (
+        <Suspense fallback={null}>
+            <Routes>
+                <Route path="/login/" element={<Login />} />
+                <Route path="/accounts/login/" element={<Login />} />
+                <Route path="/error/:estado/" element={<PaginaDeError />} />
+                {/* Django dice a qué pantalla de conteo va el usuario */}
+                <Route path="/conteo/" element={<Protegida>{null}</Protegida>} />
+                <Route path="/" element={<Inicio />} />
+                <Route path="/clientes-elanco/" element={
+                    <Protegida permiso={(p) => p.puede_clientes_elanco}><ClientesElanco /></Protegida>} />
+                <Route path="/config-proveedores/" element={
+                    <Protegida permiso={(p) => p.puede_config_proveedores}><ConfigProveedores /></Protegida>} />
+                <Route path="/conteo/asignar-tareas/" element={
+                    <Protegida permiso={(p) => p.es_admin_conteo}><AsignarTareas /></Protegida>} />
+                <Route path="/conteo/lista-tareas/" element={
+                    <Protegida permiso={(p) => p.ver_tareas}><TareasContador /></Protegida>} />
+                <Route path="/conteo/asignar-bodega-usuarios/" element={
+                    <Protegida permiso={(p) => p.es_admin_conteo}><AsignarBodega /></Protegida>} />
+                <Route path="/conteo/depurar-conteos/" element={
+                    <Protegida permiso={(p) => p.puede_depurar}><DepurarConteos /></Protegida>} />
+                <Route path="/conteo/depurar-inventario/" element={
+                    <Protegida permiso={(p) => p.puede_depurar}><DepurarInventario /></Protegida>} />
+                {Object.entries(PANTALLAS_PRESUPUESTO).map(([ruta, [Pantalla, permiso]]) => (
+                    <Route key={ruta} path={ruta} element={<Protegida permiso={permiso}><Pantalla /></Protegida>} />
+                ))}
+                {Object.entries(PANTALLAS_AREA).map(([ruta, Pantalla]) => (
+                    <Route key={ruta} path={ruta} element={<Protegida><Pantalla /></Protegida>} />
+                ))}
+                <Route path="*" element={<ErrorPermiso estado="404" mensaje="" />} />
+            </Routes>
+        </Suspense>
+    );
 
     // Las pantallas de presupuesto en React traen su propia barra lateral, sin la barra superior
-    if (!errorDelServidor && (PANTALLAS_PRESUPUESTO[ubicacion.pathname] || esPantallaReactPresupuesto(ubicacion.pathname))) {
+    if (PANTALLAS_PRESUPUESTO[ubicacion.pathname] || esPantallaReactPresupuesto(ubicacion.pathname)) {
         return contenido;
     }
 

@@ -78,7 +78,7 @@ function ImportarDetalle() {
                 } catch (e) {
                     if (!(e instanceof ErrorApi) || !CAIDO.includes(e.status)) throw e;
                     fallos += 1;
-                    if (fallos > 10) throw new Error('El servidor no responde. Revise más tarde si los datos se cargaron.');
+                    if (fallos > 10) throw new Error('El servidor no responde. Revise más tarde si los datos se cargaron.', { cause: e });
                 }
             }
             if (datos.status === 'error') throw new Error(datos.mensaje || 'Error al importar el archivo');

@@ -3,7 +3,7 @@ import { cssPresupuesto } from '../comun.jsx';
 
 /**
  * Lo común a las pantallas de nómina (tablero y tabla de cada concepto).
- * Las hojas de estilo son las de siempre (presupuestoApp/static/css).
+ * Las hojas de estilo son las de siempre (src/estilos/presupuesto).
  */
 export const ESTILOS_TABLA = [cssPresupuesto('presupuesto_tabla.css')];
 export const ESTILOS_TABLERO = [cssPresupuesto('presupuesto_tabla.css'), cssPresupuesto('dashboard_nomina.css')];
@@ -65,7 +65,7 @@ export function useSeccionRecordada(clave, abiertaPorDefecto) {
 }
 
 /**
- * Carga, una sola vez y en orden, los scripts clásicos de la pantalla cuando `listo` es true
+ * Carga, una sola vez y en orden, los módulos de la pantalla (scripts/) cuando `listo` es true
  * (el DOM que esperan ya está pintado). Esos scripts dejan escuchas en document/window que
  * no se pueden quitar: si se sale de la pantalla dentro de la app, se recarga la de destino.
  * Mientras esa recarga llega, la pantalla de destino no carga sus scripts (chocarían con las

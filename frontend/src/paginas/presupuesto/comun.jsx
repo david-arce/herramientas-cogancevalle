@@ -3,10 +3,18 @@ import { useCallback, useRef, useState } from 'react';
 /**
  * Utilidades de las pantallas de presupuesto en React.
  *
- * Las hojas de estilo son las que usaban las plantillas de Django (presupuestoApp/static/css) y
- * se cargan desde /static/css/; los JS clásicos que todavía se usan dependen de sus clases.
+ * Hojas de estilo: src/estilos/presupuesto/ (antes presupuestoApp/static/css). Vite las procesa
+ * (fuentes incluidas) y les pone huella; cssPresupuesto('x.css') da la URL, y <Pagina> pone el
+ * <link> al entrar a la pantalla y lo quita al salir: cada hoja tiene selectores globales que
+ * chocarían con los de otras pantallas.
  */
-export const cssPresupuesto = (nombre) => `/static/css/${nombre}`;
+const HOJAS = import.meta.glob('../../estilos/presupuesto/*.css', { query: '?url', import: 'default', eager: true });
+
+export function cssPresupuesto(nombre) {
+    const url = HOJAS[`../../estilos/presupuesto/${nombre}`];
+    if (!url) throw new Error(`No existe la hoja de estilo src/estilos/presupuesto/${nombre}`);
+    return url;
+}
 
 /** Lo que cargaba base_dashboard.html en todas las pantallas. */
 export const ESTILOS_BASE = [cssPresupuesto('material-icons.css'), cssPresupuesto('dashboard.css')];

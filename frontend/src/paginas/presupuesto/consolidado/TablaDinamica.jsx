@@ -8,13 +8,13 @@ import { AvisoError, DatosJson, en, useConfigPantalla, useScriptsPantalla } from
  * Tabla dinámica del consolidado (cuenta → vínculo → detalle): filtros, edición, renombrar,
  * eliminar, redistribuir un mes e inflación. Antes templates/presupuesto_consolidado/
  * tabla_dinamica.html, una página propia (sin la barra lateral). Todo lo hace
- * static/js/tabla_dinamica.js; los botones llaman a sus funciones globales con `en(...)`,
+ * scripts/tabla_dinamica.js; los botones llaman a sus funciones globales con `en(...)`,
  * el mismo código que tenían los onclick de la plantilla.
  */
 const ESTILOS = [cssPresupuesto('tabla_dinamica.css')];
-const SCRIPTS = [['/static/js/tabla_dinamica.js', 'cargarValoresFiltros']];
+const MODULO = () => import('../scripts/tabla_dinamica.js');
 
-// El HTML de la plantilla: lo maneja el JS clásico, así que React no lo vuelve a pintar.
+// El HTML de la plantilla: lo maneja el módulo de la pantalla (scripts/), así que React no lo vuelve a pintar.
 const Marcado = memo(function Marcado() {
     return (
         <>
@@ -915,7 +915,7 @@ const Marcado = memo(function Marcado() {
 export default function TablaDinamica() {
     // Solo confirma el permiso (no hay configuración que pasar)
     const [datos, error] = useConfigPantalla('tabla-dinamica');
-    const errorScripts = useScriptsPantalla(SCRIPTS, !!datos);
+    const errorScripts = useScriptsPantalla(MODULO, !!datos);
 
     if (error?.permiso) return <ErrorPermiso mensaje={error.mensaje} />;
 

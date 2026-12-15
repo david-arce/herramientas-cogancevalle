@@ -44,7 +44,7 @@ function esNumerico(v) {
 function aNumero(v) {
     if (v === null || v === undefined || v === '') return null;
     if (typeof v === 'number') return isNaN(v) ? null : v;
-    const limpio = String(v).replace(/[^0-9.\-]/g, '');
+    const limpio = String(v).replace(/[^0-9.-]/g, '');
     if (limpio === '' || limpio === '-') return null;
     const n = parseFloat(limpio);
     return isNaN(n) ? null : n;

@@ -2,18 +2,18 @@ import { memo } from 'react';
 import LayoutPresupuesto from '../../../componentes/LayoutPresupuesto.jsx';
 import ErrorPermiso from '../../ErrorPermiso.jsx';
 import { cssPresupuesto } from '../comun.jsx';
-import { AvisoError, DatosJson, SCRIPTS_SUBTOTALES, useConfigPantalla, useScriptsPantalla } from './comun.jsx';
+import { AvisoError, DatosJson, useConfigPantalla, useScriptsPantalla } from './comun.jsx';
 
 /**
  * Presupuestado general por sede, con "Recalcular presupuesto de ventas" y el modo edición
  * (valores manuales). Antes templates/presupuestado/presupuestado_general.html; la tabla la
- * arma static/js/presupuestado_general.js. Los dos botones salen según el API
+ * arma scripts/presupuestado_general.js. Los dos botones salen según el API
  * (puede_generar_ventas, puede_editar), igual que los {% if %} de la plantilla.
  */
 const ESTILOS = [cssPresupuesto('consolidado_total_base.css'), cssPresupuesto('sedes_tabs.css'), cssPresupuesto('presupuestado_general.css')];
-const SCRIPTS = [...SCRIPTS_SUBTOTALES, ['/static/js/presupuestado_general.js', 'editarCelda']];
+const MODULO = () => import('../scripts/presupuestado_general.js');
 
-// El HTML de la plantilla: lo maneja el JS clásico, así que React no lo vuelve a pintar.
+// El HTML de la plantilla: lo maneja el módulo de la pantalla (scripts/), así que React no lo vuelve a pintar.
 const Marcado = memo(function Marcado({ datos }) {
     return (
         <>
@@ -298,7 +298,7 @@ const Marcado = memo(function Marcado({ datos }) {
 
 export default function PresupuestadoGeneral() {
     const [datos, error] = useConfigPantalla('presupuestado-general');
-    const errorScripts = useScriptsPantalla(SCRIPTS, !!datos, null);
+    const errorScripts = useScriptsPantalla(MODULO, !!datos);
 
     if (error?.permiso) return <ErrorPermiso mensaje={error.mensaje} />;
 

@@ -1,8 +1,6 @@
 /**
  * Carga un <script> clásico una sola vez y devuelve el objeto global que define.
- * Para lo que no va en el bundle: SheetJS (CDN) y los JS clásicos de presupuestoApp/static/js
- * (envio_seguro.js, grilla_presupuesto.js, presupuesto_tabla.js…), que algunas pantallas
- * siguen usando hasta pasarlos a módulos de frontend/src.
+ * Solo para librerías que vienen de un CDN y no van en el bundle (SheetJS, ExcelJS).
  */
 const cargando = new Map();
 

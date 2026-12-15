@@ -2,17 +2,17 @@ import { memo } from 'react';
 import LayoutPresupuesto from '../../../componentes/LayoutPresupuesto.jsx';
 import ErrorPermiso from '../../ErrorPermiso.jsx';
 import { cssPresupuesto } from '../comun.jsx';
-import { AvisoError, DatosJson, SCRIPTS_SUBTOTALES, useConfigPantalla, useScriptsPantalla } from './comun.jsx';
+import { AvisoError, DatosJson, useConfigPantalla, useScriptsPantalla } from './comun.jsx';
 
 /**
  * Consolidado general (Ejecutado por sede y total base). Antes
  * templates/presupuesto_consolidado/consolidado_general.html; la tabla la arma
- * static/js/consolidado_general.js con los datos de obtener_consolidado.
+ * scripts/consolidado_general.js con los datos de obtener_consolidado.
  */
 const ESTILOS = [cssPresupuesto('consolidado_total_base.css'), cssPresupuesto('sedes_tabs.css')];
-const SCRIPTS = [...SCRIPTS_SUBTOTALES, ['/static/js/consolidado_general.js', 'cargarDatos']];
+const MODULO = () => import('../scripts/consolidado_general.js');
 
-// El HTML de la plantilla: lo maneja el JS clásico, así que React no lo vuelve a pintar.
+// El HTML de la plantilla: lo maneja el módulo de la pantalla (scripts/), así que React no lo vuelve a pintar.
 const Marcado = memo(function Marcado({ datos }) {
     return (
         <>
@@ -250,7 +250,7 @@ const Marcado = memo(function Marcado({ datos }) {
 
 export default function ConsolidadoGeneral() {
     const [datos, error] = useConfigPantalla('consolidado-general');
-    const errorScripts = useScriptsPantalla(SCRIPTS, !!datos, null);
+    const errorScripts = useScriptsPantalla(MODULO, !!datos);
 
     if (error?.permiso) return <ErrorPermiso mensaje={error.mensaje} />;
 

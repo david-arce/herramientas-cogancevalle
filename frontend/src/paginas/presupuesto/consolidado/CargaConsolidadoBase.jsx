@@ -8,11 +8,11 @@ import { cargarXlsx } from '../cuentas/sheetjs.js';
 /**
  * Carga de la base consolidada (tabla directa, formato B y Excel) y consulta / borrado de lo
  * cargado. Antes templates/presupuesto_consolidado/carga_consolidado_base.html (+ el parcial
- * _sede_origen.html); todo lo hace static/js/carga_consolidado_base.js. Sedes, orígenes y
+ * _sede_origen.html); todo lo hace scripts/carga_consolidado_base.js. Sedes, orígenes y
  * años vienen del API. SheetJS (para leer el Excel) se carga del CDN, como antes.
  */
 const ESTILOS = [cssPresupuesto('carga_consolidado_base.css')];
-const SCRIPTS = [['/static/js/carga_consolidado_base.js', 'procesarExcel']];
+const MODULO = () => import('../scripts/carga_consolidado_base.js');
 
 const ESTILO_CHECK = {
     display: 'flex', alignItems: 'center', gap: '5px', marginTop: '4px', fontSize: '11.5px',
@@ -52,7 +52,7 @@ function SedeOrigen({ sufijo, nota = '', datos }) {
     );
 }
 
-// El HTML de la plantilla: lo maneja el JS clásico, así que React no lo vuelve a pintar.
+// El HTML de la plantilla: lo maneja el módulo de la pantalla (scripts/), así que React no lo vuelve a pintar.
 const Marcado = memo(function Marcado({ datos }) {
     return (
         <>
@@ -625,7 +625,7 @@ const Marcado = memo(function Marcado({ datos }) {
 
 export default function CargaConsolidadoBase() {
     const [datos, error] = useConfigPantalla('carga-consolidado-base');
-    const errorScripts = useScriptsPantalla(SCRIPTS, !!datos, cargarXlsx);
+    const errorScripts = useScriptsPantalla(MODULO, !!datos, cargarXlsx);
 
     if (error?.permiso) return <ErrorPermiso mensaje={error.mensaje} />;
 
