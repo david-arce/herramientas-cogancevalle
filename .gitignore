@@ -64,3 +64,4 @@ coverage.xml
 Thumbs.db
 
 staticfiles
+node_modules/
