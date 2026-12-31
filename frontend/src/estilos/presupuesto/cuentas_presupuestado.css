@@ -1,0 +1,10 @@
+/* Ajustes de las vistas Cuenta 4 / Cuenta 5 *presupuestado* (complementa cuentas.css).
+   Usado por:
+   - frontend/src/paginas/presupuesto/cuentas/TablaCuenta.jsx (React, Cuenta 4 / 5 presupuestado)
+*/
+
+/* En presupuestado los modales grandes son de 700px (en ejecutado quedan en 82vw, ver cuentas.css). */
+.c5-modal-large {
+  width: 700px;
+  max-width: 95vw;
+}

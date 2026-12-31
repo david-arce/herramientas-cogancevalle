@@ -1,0 +1,3 @@
+node_modules/
+# La build (dist/) no se versiona: el servicio del front la construye al desplegar (pnpm build).
+dist/
