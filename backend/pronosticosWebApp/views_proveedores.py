@@ -2,7 +2,8 @@
 Configuración de proveedores / SKU (tabla config_proveedor_sku).
 
 La usa el proceso de carga (bot_bd) para calcular los traslados. Antes vivía en
-el servicio carga_bd; aquí solo pueden verla y usarla los administradores.
+el servicio carga_bd; aquí solo pueden verla y usarla los administradores
+y los usuarios de USUARIOS_CONFIG_PROVEEDORES.
 """
 import csv
 import io
@@ -28,9 +29,14 @@ RUTA_PLANTILLA = os.path.join(settings.BASE_DIR, 'pronosticosWebApp', 'plantilla
                               'plantilla_config_proveedores.xlsx')
 
 
+# Usuarios (además de los superusuarios) que pueden ver y cargar la configuración de proveedores
+USUARIOS_CONFIG_PROVEEDORES = ("EVO",)
+
+
 def puede_configurar_proveedores(user):
-    """Solo los administradores (superusuarios)."""
-    return user.is_authenticated and user.is_superuser
+    return user.is_authenticated and (
+        user.is_superuser or user.username in USUARIOS_CONFIG_PROVEEDORES
+    )
 
 
 def _solo_admin(request):
