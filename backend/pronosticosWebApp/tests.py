@@ -84,7 +84,7 @@ class ContextoPronosticosTests(Roles, TestCase):
 
     def test_sin_permiso_view_demanda(self):
         self.assertEqual(self.contexto(self.sin_permisos).status_code, 403)
-        self.assertEqual(self.contexto(self.evo).status_code, 403)  # EVO solo tiene Elanco
+        self.assertEqual(self.contexto(self.evo).status_code, 403)  # EVO, sin view_demanda
 
     def test_contador_se_envia_a_sus_tareas(self):
         r = self.contexto(self.contador)
@@ -192,8 +192,8 @@ class ConfigProveedoresTests(Roles, TestCase):
         ConfigProveedorSku.objects.create(proveedor='PROV', sku='*', habilitado_traslado=True,
                                           col_base='cantidad', multiplo=6, dias_inventario=30)
 
-    def test_get_solo_superusuario(self):
-        for usuario, esperado in ((self.super, 200), (self.evo, 403), (self.analista, 403),
+    def test_get_solo_superusuario_y_evo(self):
+        for usuario, esperado in ((self.super, 200), (self.evo, 200), (self.analista, 403),
                                   (self.contador, 403), (self.sin_permisos, 403), (None, 401)):
             self.como(usuario)
             self.assertEqual(self.client.get(reverse('api_config_proveedores')).status_code, esperado, usuario)
@@ -205,8 +205,8 @@ class ConfigProveedoresTests(Roles, TestCase):
             'col_base_nombre': 'Cantidad', 'multiplo': 6, 'dias_inventario': 30,
         }])
 
-    def test_pantalla_solo_superusuario(self):
-        for usuario, esperado in ((self.super, 200), (self.evo, 403), (self.analista, 403)):
+    def test_pantalla_solo_superusuario_y_evo(self):
+        for usuario, esperado in ((self.super, 200), (self.evo, 200), (self.analista, 403)):
             self.como(usuario)
             self.assertEqual(self.client.get(reverse('config_proveedores')).status_code, esperado, usuario)
 
@@ -227,14 +227,21 @@ class ConfigProveedoresTests(Roles, TestCase):
         r = self.client.post(reverse('api_config_proveedores'), {'modo': 'pegar', 'texto_pegado': '  '})
         self.assertEqual(r.json()['mensajes'], [{'nivel': 'error', 'texto': 'Debes pegar los datos en el cuadro de texto.'}])
 
-    def test_sin_permiso_no_puede_cargar(self):
+    def test_evo_puede_cargar_y_bajar_la_plantilla(self):
         self.como(self.evo)
+        r = self.client.post(reverse('api_config_proveedores'), {'modo': 'pegar', 'texto_pegado': 'X\t1'})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(ConfigProveedorSku.objects.count(), 2)
+        self.assertEqual(self.client.get(reverse('plantilla_config_proveedores')).status_code, 200)
+
+    def test_sin_permiso_no_puede_cargar(self):
+        self.como(self.analista)
         r = self.client.post(reverse('api_config_proveedores'), {'modo': 'pegar', 'texto_pegado': 'X\t1'})
         self.assertEqual(r.status_code, 403)
         self.assertEqual(ConfigProveedorSku.objects.count(), 1)
 
-    def test_plantilla_solo_superusuario(self):
-        self.como(self.evo)
+    def test_plantilla_sin_permiso(self):
+        self.como(self.analista)
         self.assertEqual(self.client.get(reverse('plantilla_config_proveedores')).status_code, 403)
         self.como(self.super)
         r = self.client.get(reverse('plantilla_config_proveedores'))

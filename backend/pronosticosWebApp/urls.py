@@ -9,7 +9,7 @@ urlpatterns = [
     # Pantalla del front; Django solo necesita el nombre (LOGIN_URL de redirect_to_login)
     path('login/', frontend.pantalla_del_front, name='login'),
     path('clientes-elanco/', views.clientes_elanco, name='clientes_elanco'),  # solo admin y EVO
-    path('config-proveedores/', views_proveedores.config_proveedores, name='config_proveedores'),  # solo admin
+    path('config-proveedores/', views_proveedores.config_proveedores, name='config_proveedores'),  # solo admin y EVO
 
     # Cerrar sesión desde las pantallas de presupuesto que siguen en Django (formulario POST)
     path('logout/', auth_views.LogoutView.as_view(), name='logout'),

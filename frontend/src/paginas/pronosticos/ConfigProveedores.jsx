@@ -9,7 +9,7 @@ const EJEMPLO = 'proveedor\tsku\thabilitado\tcol_base\tmultiplo\tdias_inventario
     + 'ALL VET\t11485\tTRUE\tstock_seguridad\t12\t56\n'
     + 'FERCON\t8855\tTRUE\tstock_seguridad\t6\t30';
 
-/** Configuración de proveedores / SKUs (antes config_proveedores.html). Solo superusuarios. */
+/** Configuración de proveedores / SKUs (antes config_proveedores.html). Solo superusuarios y EVO. */
 export default function ConfigProveedores() {
     const [datos, setDatos] = useState(null);
     const [mensajes, setMensajes] = useState([]);
