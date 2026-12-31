@@ -145,7 +145,14 @@ export default function ConfigProveedores() {
 
                 <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
                     <h2 className="h5 mb-0">Registros actuales: {total}</h2>
-                    {total > 200 && <span className="text-muted small">Se muestran los primeros 200</span>}
+                    <div className="d-flex flex-wrap align-items-center gap-3">
+                        {total > 200 && <span className="text-muted small">Se muestran los primeros 200</span>}
+                        {total > 0 && (
+                            <a href="/config-proveedores/exportar/" className="btn btn-outline-success btn-sm">
+                                <i className="bi bi-file-earmark-excel" /> Descargar todos los registros
+                            </a>
+                        )}
+                    </div>
                 </div>
 
                 {datos && (datos.registros.length > 0 ? (

@@ -30,4 +30,6 @@ urlpatterns = [
     path('clientes-elanco/plantilla/', views.plantilla_clientes_elanco, name='plantilla_clientes_elanco'),
     path('config-proveedores/plantilla/', views_proveedores.plantilla_config_proveedores,
          name='plantilla_config_proveedores'),
+    path('config-proveedores/exportar/', views_proveedores.exportar_config_proveedores,
+         name='exportar_config_proveedores'),
 ]

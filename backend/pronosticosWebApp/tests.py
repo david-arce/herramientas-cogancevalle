@@ -13,6 +13,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection
 from django.test import TestCase, override_settings
 from django.urls import reverse
+from openpyxl import load_workbook
 
 from .models import ClienteElanco, ConfigProveedorSku, Demanda
 
@@ -116,7 +117,8 @@ class EndpointsDatosSinSesionTests(TestCase):
         self.assertEqual(self.client.post(reverse('send_data'), '{}', content_type='application/json').status_code, 401)
 
     def test_descargas_sin_sesion_van_al_login(self):
-        for nombre in ('export_elanco', 'plantilla_clientes_elanco', 'plantilla_config_proveedores'):
+        for nombre in ('export_elanco', 'plantilla_clientes_elanco', 'plantilla_config_proveedores',
+                       'exportar_config_proveedores'):
             r = self.client.get(reverse(nombre))
             self.assertEqual(r.status_code, 302, nombre)
             self.assertTrue(r['Location'].startswith(reverse('login')), nombre)
@@ -247,3 +249,44 @@ class ConfigProveedoresTests(Roles, TestCase):
         r = self.client.get(reverse('plantilla_config_proveedores'))
         self.assertEqual(r.status_code, 200)
         self.assertIn('attachment', r['Content-Disposition'])
+
+    def desplegable(self, ws, columna):
+        """(opciones, última fila) de la lista desplegable de esa columna."""
+        validacion = next(v for v in ws.data_validations.dataValidation if str(v.sqref).startswith(columna))
+        return validacion.formula1.strip('"').split(','), int(str(validacion.sqref).split(':')[1][1:])
+
+    def test_plantilla_ofrece_todas_las_columnas_base(self):
+        self.como(self.super)
+        r = self.client.get(reverse('plantilla_config_proveedores'))
+        ws = load_workbook(io.BytesIO(b''.join(r.streaming_content))).active
+        self.assertEqual(self.desplegable(ws, 'D')[0], [c for c, _ in ConfigProveedorSku.COL_BASE_CHOICES])
+
+    def test_exportar_por_rol(self):
+        for usuario, esperado in ((self.super, 200), (self.evo, 200), (self.analista, 403), (self.contador, 403)):
+            self.como(usuario)
+            self.assertEqual(self.client.get(reverse('exportar_config_proveedores')).status_code, esperado, usuario)
+
+    def test_exportar_todos_y_volver_a_cargar(self):
+        ConfigProveedorSku.objects.bulk_create(
+            [ConfigProveedorSku(proveedor='MUCHOS', sku=f'{i:04}', col_base='cantidadx3') for i in range(250)]
+            + [ConfigProveedorSku(proveedor='=1+1', sku='5', col_base='stock_seguridad')])
+        campos = ('proveedor', 'sku', 'habilitado_traslado', 'col_base', 'multiplo', 'dias_inventario')
+        antes = sorted(ConfigProveedorSku.objects.values_list(*campos), key=str)
+        self.como(self.evo)
+        r = self.client.get(reverse('exportar_config_proveedores'))
+        self.assertIn('attachment; filename="config_proveedores_', r['Content-Disposition'])
+
+        ws = load_workbook(io.BytesIO(r.content)).active
+        filas = list(ws.iter_rows(values_only=True))
+        self.assertEqual(filas[0], ('proveedor', 'sku', 'habilitado', 'col_base', 'multiplo', 'dias_inventario'))
+        self.assertEqual(len(filas), 1 + 252)                       # todos, no solo los 200 de la pantalla
+        self.assertIn(('PROV', '*', 'TRUE', 'cantidad', 6, 30), filas)
+        opciones, ultima = self.desplegable(ws, 'D')
+        self.assertIn('cantidad', opciones)
+        self.assertGreater(ultima, 253)
+
+        r = self.client.post(reverse('api_config_proveedores'), {
+            'modo': 'archivo', 'reemplazar_todo': 'on',
+            'archivo_excel': SimpleUploadedFile('config.xlsx', r.content, content_type=XLSX)})
+        self.assertEqual([m['nivel'] for m in r.json()['mensajes']], ['success'])
+        self.assertEqual(sorted(ConfigProveedorSku.objects.values_list(*campos), key=str), antes)

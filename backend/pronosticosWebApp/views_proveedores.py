@@ -15,10 +15,12 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
-from django.http import FileResponse, Http404, JsonResponse
+from django.http import FileResponse, Http404, HttpResponse, JsonResponse
+from django.utils import timezone
 
 from herramientas_cg.frontend import api_login_required, mensajes_json, pantalla_react
 from openpyxl import load_workbook
+from openpyxl.worksheet.cell_range import MultiCellRange
 
 from .models import ConfigProveedorSku
 
@@ -253,3 +255,47 @@ def plantilla_config_proveedores(request):
         raise Http404("La plantilla no está disponible.")
     return FileResponse(open(RUTA_PLANTILLA, 'rb'), as_attachment=True,
                         filename='plantilla_config_proveedores.xlsx')
+
+
+def _excel_config(registros):
+    """Los registros sobre la plantilla (encabezados y desplegables), sin sus ejemplos ni la nota:
+    el archivo se puede editar y volver a cargar."""
+    wb = load_workbook(RUTA_PLANTILLA)
+    ws = wb.active
+    for rango in list(ws.merged_cells.ranges):
+        ws.unmerge_cells(str(rango))
+    ultima = ws.max_row
+    ws.delete_rows(2, ultima)
+    for fila in range(2, ultima + 1):
+        ws.row_dimensions.pop(fila, None)   # la nota tiene un alto propio
+    ws.column_dimensions['F'].width = 16
+
+    fila = 1
+    for fila, r in enumerate(registros, start=2):
+        for columna, texto in ((1, r.proveedor), (2, r.sku)):
+            celda = ws.cell(fila, columna, texto)
+            celda.data_type = 's'           # siempre texto, aunque empiece por "="
+        ws.cell(fila, 3, 'TRUE' if r.habilitado_traslado else 'FALSE')
+        ws.cell(fila, 4, r.col_base)
+        ws.cell(fila, 5, r.multiplo)
+        ws.cell(fila, 6, r.dias_inventario)
+
+    # Los desplegables cubren todas las filas y algunas más para agregar registros
+    for validacion in ws.data_validations.dataValidation:
+        letra = str(validacion.sqref)[0]
+        validacion.sqref = MultiCellRange(f'{letra}2:{letra}{fila + 200}')
+    salida = io.BytesIO()
+    wb.save(salida)
+    return salida.getvalue()
+
+
+@login_required
+def exportar_config_proveedores(request):
+    """Excel con todos los registros (la pantalla solo muestra los primeros 200)."""
+    _solo_admin(request)
+    contenido = _excel_config(ConfigProveedorSku.objects.order_by('proveedor', 'sku'))
+    respuesta = HttpResponse(
+        contenido, content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    respuesta['Content-Disposition'] = (
+        f'attachment; filename="config_proveedores_{timezone.localdate():%Y-%m-%d}.xlsx"')
+    return respuesta
