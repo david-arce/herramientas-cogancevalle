@@ -20,6 +20,7 @@ from urllib.parse import urlencode, urlsplit
 from django.contrib import messages
 from django.core.exceptions import PermissionDenied
 from django.http import Http404, HttpResponse, HttpResponseRedirect, JsonResponse
+from django.middleware.common import CommonMiddleware
 from django.urls import Resolver404, resolve
 from django.views.decorators.csrf import ensure_csrf_cookie
 
@@ -139,6 +140,10 @@ def error_csrf(request, reason=''):
 def error_404(request, exception=None):
     """handler404 (solo con DEBUG=False). No se muestra el texto de la excepción: puede traer
     detalles internos."""
+    if CommonMiddleware(lambda _: None).should_redirect_with_slash(request):
+        # Solo falta la "/" final (/presupuesto/dashboard, /admin): un 404 de verdad, porque
+        # CommonMiddleware (APPEND_SLASH) solo agrega la "/" si la respuesta tiene ese código
+        return _json({'status': 'error', 'msg': 'No se encontró lo que buscas.'}, status=404)
     return responder_error(request, 404, '' if _es_navegacion(request) else 'No se encontró lo que buscas.')
 
 

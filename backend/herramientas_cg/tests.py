@@ -221,6 +221,11 @@ class ErroresYRestosDeDjangoTests(TestCase):
     def setUpTestData(cls):
         cls.usuario = User.objects.create_user('qa_sin_permisos', password='x')
 
+    def test_sin_la_barra_final_redirige_a_la_url_con_barra(self):
+        for url in ('/presupuesto/dashboard', '/conteo/lista-tareas', '/login', '/admin'):
+            r = self.client.get(url + '?x=1', **NAVEGADOR)
+            self.assertRedirects(r, url + '/?x=1', status_code=301, fetch_redirect_response=False)
+
     def test_404_lleva_a_la_pagina_de_error_o_json(self):
         r = self.client.get('/no-existe/', **NAVEGADOR)
         self.assertRedirects(r, '/error/404/', fetch_redirect_response=False)
